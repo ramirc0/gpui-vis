@@ -20,4 +20,5 @@ mod scale_pow;
 mod scale_radial;
 mod scale_symlog;
 mod scale_tick_format;
+mod scale_time;
 mod shape_line;
