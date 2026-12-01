@@ -2,6 +2,8 @@
 
 mod basis;
 mod bundle;
+mod cardinal;
+mod catmull_rom;
 mod linear;
 mod step;
 
@@ -51,6 +53,42 @@ pub enum Curve {
         /// How closely the curve follows its points, from 0 to 1.
         beta: f64,
     },
+    /// A cardinal spline through every point.
+    ///
+    /// `tension` runs from 0, the loosest curve, to 1, which gives straight segments.
+    /// d3 defaults to 0.
+    Cardinal {
+        /// How tight the curve is, from 0 to 1.
+        tension: f64,
+    },
+    /// A cardinal spline that forms a loop.
+    CardinalClosed {
+        /// How tight the curve is, from 0 to 1.
+        tension: f64,
+    },
+    /// A cardinal spline that starts at the second point and ends at the second to last.
+    CardinalOpen {
+        /// How tight the curve is, from 0 to 1.
+        tension: f64,
+    },
+    /// A Catmull-Rom spline through every point.
+    ///
+    /// An `alpha` of 0 is the uniform spline, 0.5 the centripetal one and 1 the
+    /// chordal one. d3 defaults to 0.5, which forms no loops or cusps.
+    CatmullRom {
+        /// How much the distance between points shapes the curve, from 0 to 1.
+        alpha: f64,
+    },
+    /// A Catmull-Rom spline that forms a loop.
+    CatmullRomClosed {
+        /// How much the distance between points shapes the curve, from 0 to 1.
+        alpha: f64,
+    },
+    /// A Catmull-Rom spline that starts at the second point and ends at the second to last.
+    CatmullRomOpen {
+        /// How much the distance between points shapes the curve, from 0 to 1.
+        alpha: f64,
+    },
 }
 
 impl Curve {
@@ -65,6 +103,17 @@ impl Curve {
             Curve::BasisClosed => Box::new(basis::BasisClosed::default()),
             Curve::BasisOpen => Box::new(basis::BasisOpen::default()),
             Curve::Bundle { beta } => Box::new(bundle::Bundle::new(beta)),
+            Curve::Cardinal { tension } => Box::new(cardinal::Cardinal::new(tension)),
+            Curve::CardinalClosed { tension } => Box::new(cardinal::CardinalClosed::new(tension)),
+            Curve::CardinalOpen { tension } => Box::new(cardinal::CardinalOpen::new(tension)),
+            Curve::CatmullRom { alpha: 0.0 } => Box::new(cardinal::Cardinal::new(0.0)),
+            Curve::CatmullRomClosed { alpha: 0.0 } => Box::new(cardinal::CardinalClosed::new(0.0)),
+            Curve::CatmullRomOpen { alpha: 0.0 } => Box::new(cardinal::CardinalOpen::new(0.0)),
+            Curve::CatmullRom { alpha } => Box::new(catmull_rom::CatmullRom::new(alpha)),
+            Curve::CatmullRomClosed { alpha } => {
+                Box::new(catmull_rom::CatmullRomClosed::new(alpha))
+            }
+            Curve::CatmullRomOpen { alpha } => Box::new(catmull_rom::CatmullRomOpen::new(alpha)),
         }
     }
 }

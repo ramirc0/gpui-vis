@@ -116,3 +116,37 @@ fn gaps_alone_add_nothing() {
         "M0,1L2,3L2,0L0,0Z",
     );
 }
+#[test]
+fn curve_sets_the_curve_method() {
+    assert_path(
+        &area(
+            [(0.0, 1.0), (1.0, 3.0), (2.0, 1.0), (3.0, 3.0)],
+            0.0,
+            Curve::Cardinal { tension: 0.0 },
+        ),
+        "M0,1C0,1,0.666667,3,1,3C1.333333,3,1.666667,1,2,1C2.333333,1,3,3,3,3L3,0C3,0,2.333333,0,2,0C1.666667,0,1.333333,0,1,0C0.666667,0,0,0,0,0Z",
+    );
+}
+
+#[test]
+fn curve_cardinal_tension_sets_the_cardinal_spline_tension() {
+    let curve = Curve::Cardinal { tension: 0.1 };
+    assert!(
+        area([] as [(f64, f64); 0], 0.0, curve)
+            .elements()
+            .is_empty()
+    );
+    assert_path(&area([(0.0, 1.0)], 0.0, curve), "M0,1L0,0Z");
+    assert_path(
+        &area([(0.0, 1.0), (1.0, 3.0)], 0.0, curve),
+        "M0,1L1,3L1,0L0,0Z",
+    );
+    assert_path(
+        &area([(0.0, 1.0), (1.0, 3.0), (2.0, 1.0)], 0.0, curve),
+        "M0,1C0,1,0.700000,3,1,3C1.300000,3,2,1,2,1L2,0C2,0,1.300000,0,1,0C0.700000,0,0,0,0,0Z",
+    );
+    assert_path(
+        &area([(0.0, 1.0), (1.0, 3.0), (2.0, 1.0), (3.0, 3.0)], 0.0, curve),
+        "M0,1C0,1,0.700000,3,1,3C1.300000,3,1.700000,1,2,1C2.300000,1,3,3,3,3L3,0C3,0,2.300000,0,2,0C1.700000,0,1.300000,0,1,0C0.700000,0,0,0,0,0Z",
+    );
+}

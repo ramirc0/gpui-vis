@@ -24,5 +24,7 @@ mod scale_time;
 mod shape_area;
 mod shape_curve_basis;
 mod shape_curve_bundle;
+mod shape_curve_cardinal;
+mod shape_curve_catmull_rom;
 mod shape_curve_step;
 mod shape_line;
