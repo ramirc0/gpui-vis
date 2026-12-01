@@ -324,7 +324,7 @@ impl<S: Positional> Draw for Axis<'_, S> {
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
-    use gpui_vis_layout::scale::{Linear, Log, Tick};
+    use gpui_vis_layout::scale::{Band, Linear, Log, Tick};
     use kurbo::Rect;
 
     use super::*;
@@ -360,6 +360,21 @@ mod tests {
             recording.texts(),
             [("0".into(), 0.0), ("5".into(), 100.0), ("10".into(), 200.0)]
         );
+    }
+
+    #[gpui::test]
+    fn a_band_scale_gets_one_tick_per_key_at_the_middle_of_its_band(cx: &mut TestAppContext) {
+        let days = Band::new(["Mon", "Tue"], (0.0, 200.0));
+        let recording = record(cx, |frame| frame.draw(bottom(&days)));
+        assert_eq!(
+            recording.texts(),
+            [("Mon".into(), 50.0), ("Tue".into(), 150.0)]
+        );
+        assert_eq!(recording.quads()[2], Rect::new(149.5, 100.0, 150.5, 106.0));
+
+        let rows = Band::new(["a", "b"], (0.0, 100.0));
+        let recording = record(cx, |frame| frame.draw(left(&rows)));
+        assert_eq!(recording.quads()[1], Rect::new(-6.0, 24.5, 0.0, 25.5));
     }
 
     #[gpui::test]
