@@ -2,6 +2,7 @@
 
 #![allow(
     clippy::approx_constant,
+    clippy::excessive_precision,
     reason = "d3's expected values are copied as written"
 )]
 
@@ -38,5 +39,6 @@ mod shape_curve_monotone;
 mod shape_curve_natural;
 mod shape_curve_step;
 mod shape_line;
+mod shape_pie;
 mod shape_radial;
 mod shape_stack;
