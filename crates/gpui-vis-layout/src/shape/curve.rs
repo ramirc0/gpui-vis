@@ -1,10 +1,13 @@
 //! Curves decide how a generator joins consecutive points.
 
 mod basis;
+mod bump;
 mod bundle;
 mod cardinal;
 mod catmull_rom;
 mod linear;
+mod monotone;
+mod natural;
 mod step;
 
 use kurbo::{BezPath, PathEl, Point};
@@ -24,6 +27,7 @@ use kurbo::{BezPath, PathEl, Point};
 /// assert_eq!(line(points, Curve::Linear).to_svg(), "M0,1 L2,3");
 /// assert_eq!(line(points, Curve::LinearClosed).to_svg(), "M0,1 L2,3 Z");
 /// assert_eq!(line(points, Curve::StepAfter).to_svg(), "M0,1 L2,1 L2,3");
+/// assert_eq!(line(points, Curve::BumpX).to_svg(), "M0,1 C1,1 1,3 2,3");
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Curve {
@@ -89,6 +93,18 @@ pub enum Curve {
         /// How much the distance between points shapes the curve, from 0 to 1.
         alpha: f64,
     },
+    /// A cubic spline that adds no bumps: where the points rise or fall in y, so does the curve.
+    ///
+    /// The points need x values that only rise or only fall.
+    MonotoneX,
+    /// As `MonotoneX` with the axes swapped, for points ordered by y.
+    MonotoneY,
+    /// A natural cubic spline. Its curvature is continuous and is zero at both ends.
+    Natural,
+    /// An S-shaped segment between consecutive points, horizontal at both of them.
+    BumpX,
+    /// An S-shaped segment between consecutive points, vertical at both of them.
+    BumpY,
 }
 
 impl Curve {
@@ -114,6 +130,11 @@ impl Curve {
                 Box::new(catmull_rom::CatmullRomClosed::new(alpha))
             }
             Curve::CatmullRomOpen { alpha } => Box::new(catmull_rom::CatmullRomOpen::new(alpha)),
+            Curve::MonotoneX => Box::new(monotone::Monotone::in_x()),
+            Curve::MonotoneY => Box::new(monotone::Monotone::in_y()),
+            Curve::Natural => Box::new(natural::Natural::default()),
+            Curve::BumpX => Box::new(bump::Bump::in_x()),
+            Curve::BumpY => Box::new(bump::Bump::in_y()),
         }
     }
 }
