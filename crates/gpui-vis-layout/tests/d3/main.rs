@@ -7,6 +7,7 @@
 
 mod support;
 
+mod array_bisector;
 mod array_nice;
 mod array_tick_increment;
 mod array_tick_step;

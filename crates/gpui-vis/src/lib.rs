@@ -30,6 +30,7 @@ mod theme;
 
 pub use chart::{Chart, chart};
 pub use frame::{Draw, Frame, Margin};
+pub use gpui_vis_layout::search::{nearest, nearest_point};
 pub use gpui_vis_layout::shape::Curve;
 pub use gpui_vis_layout::{format, jiff, scale, shape};
 pub use kurbo::{self, BezPath, Circle, Line, Point, Rect, RoundedRect, Shape};

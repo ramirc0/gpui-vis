@@ -3,6 +3,7 @@
 pub mod format;
 mod javascript;
 pub mod scale;
+pub mod search;
 pub mod shape;
 
 pub use jiff;
