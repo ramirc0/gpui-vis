@@ -1,0 +1,559 @@
+//! The drawing surface a chart hands to its closure.
+
+use std::{cell::Cell, rc::Rc};
+
+use gpui::{
+    App, Background, Bounds, Corners, FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels,
+    ShapedLine, SharedString, TextAlign, TextRun, Window, point, px, size,
+};
+use kurbo::{BezPath, PathEl, Point, Rect, RoundedRectRadii, Shape, Size, Vec2};
+
+use crate::{Stroke, Theme};
+
+/// The largest distance, in pixels, between a curved shape and the path that stands in for it.
+const CURVE_TOLERANCE: f64 = 0.1;
+
+/// Space kept free around a plot area, for axes and titles.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Margin {
+    /// Space above the plot area.
+    pub top: f64,
+    /// Space right of the plot area.
+    pub right: f64,
+    /// Space below the plot area.
+    pub bottom: f64,
+    /// Space left of the plot area.
+    pub left: f64,
+}
+
+/// Something that draws itself into a [`Frame`], such as an axis or a label.
+pub trait Draw {
+    /// Draws into `frame`, in the frame's coordinates.
+    fn draw(self, frame: &mut Frame<'_>);
+}
+
+/// A rectangle to draw in, with its origin at the top left and y growing downward.
+///
+/// A chart passes its whole area as the first frame. [`Frame::inset`] carves out
+/// a plot area with its own origin, so scales can run from `0` to the frame's size.
+pub struct Frame<'a> {
+    window: &'a mut Window,
+    cx: &'a mut App,
+    recording: &'a mut Recording,
+    offset: Vec2,
+    size: Size,
+}
+
+impl<'a> Frame<'a> {
+    pub(crate) fn new(
+        window: &'a mut Window,
+        cx: &'a mut App,
+        recording: &'a mut Recording,
+        size: Size,
+    ) -> Self {
+        Self {
+            window,
+            cx,
+            recording,
+            offset: Vec2::ZERO,
+            size,
+        }
+    }
+
+    /// Returns the frame's width in pixels.
+    pub fn width(&self) -> f64 {
+        self.size.width
+    }
+
+    /// Returns the frame's height in pixels.
+    pub fn height(&self) -> f64 {
+        self.size.height
+    }
+
+    /// Returns the frame's middle point.
+    pub fn center(&self) -> Point {
+        Point::new(self.size.width / 2.0, self.size.height / 2.0)
+    }
+
+    /// Returns the range for a horizontal scale: from `0` to the width.
+    pub fn x_range(&self) -> (f64, f64) {
+        (0.0, self.size.width)
+    }
+
+    /// Returns the range for a vertical scale: from the height to `0`, so larger values sit higher.
+    pub fn y_range(&self) -> (f64, f64) {
+        (self.size.height, 0.0)
+    }
+
+    /// Returns the frame that remains inside `margin`, with its own origin.
+    ///
+    /// This frame is borrowed until the returned one is dropped.
+    pub fn inset(&mut self, margin: Margin) -> Frame<'_> {
+        Frame {
+            window: self.window,
+            cx: self.cx,
+            recording: self.recording,
+            offset: self.offset + Vec2::new(margin.left, margin.top),
+            size: Size::new(
+                (self.size.width - margin.left - margin.right).max(0.0),
+                (self.size.height - margin.top - margin.bottom).max(0.0),
+            ),
+        }
+    }
+
+    /// Returns the chart's theme.
+    pub fn theme(&self) -> &Theme {
+        &self.recording.theme
+    }
+
+    /// Fills `shape`.
+    ///
+    /// Shapes with a non-finite coordinate are skipped. Rectangles and circles
+    /// land on whole device pixels.
+    pub fn fill(&mut self, shape: impl Shape, fill: impl Into<Background>) {
+        let background = fill.into();
+        if let Some(rect) = shape.as_rect() {
+            self.quad(rect, RoundedRectRadii::from_single_radius(0.0), background);
+        } else if let Some(rounded) = shape.as_rounded_rect() {
+            self.quad(rounded.rect(), rounded.radii(), background);
+        } else if let Some(circle) = shape.as_circle() {
+            let radii = RoundedRectRadii::from_single_radius(circle.radius);
+            self.quad(circle.bounding_box(), radii, background);
+        } else {
+            let path = shape.into_path(CURVE_TOLERANCE);
+            if path.is_finite() && !path.is_empty() {
+                self.recording.items.push(Item::Fill {
+                    path,
+                    offset: self.offset,
+                    background,
+                });
+            }
+        }
+    }
+
+    /// Strokes the outline of `shape`.
+    ///
+    /// Shapes with a non-finite coordinate are skipped. Horizontal and vertical
+    /// lines land on whole device pixels, so axis lines and rules stay crisp.
+    pub fn stroke(&mut self, shape: impl Shape, stroke: impl Into<Stroke>) {
+        let stroke = stroke.into();
+        if let Some(line) = shape.as_line()
+            && (line.p0.x == line.p1.x || line.p0.y == line.p1.y)
+        {
+            if line.is_finite() {
+                let hairline = 1.0 / f64::from(self.window.scale_factor());
+                let half = stroke.width.max(hairline) / 2.0;
+                let rule = Rect::from_points(line.p0, line.p1);
+                let rule = if line.p0.x == line.p1.x {
+                    rule.inflate(half, 0.0)
+                } else {
+                    rule.inflate(0.0, half)
+                };
+                self.quad(
+                    rule,
+                    RoundedRectRadii::from_single_radius(0.0),
+                    stroke.paint,
+                );
+            }
+            return;
+        }
+        let path = shape.into_path(CURVE_TOLERANCE);
+        if path.is_finite() && !path.is_empty() {
+            self.recording.items.push(Item::Stroke {
+                path,
+                offset: self.offset,
+                stroke,
+            });
+        }
+    }
+
+    /// Draws `item`, such as an axis or a label.
+    pub fn draw(&mut self, item: impl Draw) {
+        item.draw(self);
+    }
+
+    /// Returns the pointer's position in this frame while the pointer is over it.
+    ///
+    /// A chart that reads the pointer redraws as the pointer moves.
+    pub fn pointer(&self) -> Option<Point> {
+        self.recording.reads_pointer.set(true);
+        let pointer = self.recording.pointer? - self.offset;
+        self.size.to_rect().contains(pointer).then_some(pointer)
+    }
+
+    /// Calls `listener` with the position of each click inside this frame.
+    ///
+    /// The position is in this frame's coordinates. A listener from
+    /// `cx.listener` fits, so a click can update the view.
+    pub fn on_click(&mut self, listener: impl Fn(&Point, &mut Window, &mut App) + 'static) {
+        self.recording.click_listeners.push(ClickListener {
+            area: self.size.to_rect() + self.offset,
+            listener: Rc::new(listener),
+        });
+    }
+
+    /// Returns the width of `text` at `font_size`.
+    pub(crate) fn measure(&mut self, text: &SharedString, font_size: f64) -> f64 {
+        f64::from(self.shape(text.clone(), font_size, Hsla::default()).width())
+    }
+
+    /// Draws `text` so that `origin(width, ascent, cap height)` is the top left of its ascent box.
+    pub(crate) fn text(
+        &mut self,
+        text: SharedString,
+        font_size: f64,
+        color: Hsla,
+        origin: impl FnOnce(f64, f64, f64) -> Point,
+    ) {
+        let line = self.shape(text, font_size, color);
+        let font = self.window.text_style().font();
+        let text_system = self.window.text_system();
+        let cap_height = text_system.cap_height(text_system.resolve_font(&font), line.font_size);
+        let origin = origin(
+            f64::from(line.width()),
+            f64::from(line.ascent),
+            f64::from(cap_height),
+        );
+        if origin.is_finite() {
+            self.recording.items.push(Item::Text {
+                line: Box::new(line),
+                origin: origin + self.offset,
+            });
+        }
+    }
+
+    fn shape(&mut self, text: SharedString, font_size: f64, color: Hsla) -> ShapedLine {
+        let text = if text.contains('\n') {
+            SharedString::from(text.replace('\n', " "))
+        } else {
+            text
+        };
+        let run = TextRun {
+            len: text.len(),
+            font: self.window.text_style().font(),
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        self.window
+            .text_system()
+            .shape_line(text, px(font_size as f32), &[run], None)
+    }
+
+    fn quad(&mut self, rect: Rect, radii: RoundedRectRadii, background: Background) {
+        if rect.is_finite() {
+            self.recording.items.push(Item::Quad {
+                rect: rect.abs() + self.offset,
+                radii,
+                background,
+            });
+        }
+    }
+}
+
+/// What a chart's closure drew, in the chart's coordinates.
+pub(crate) struct Recording {
+    theme: Theme,
+    pointer: Option<Point>,
+    reads_pointer: Cell<bool>,
+    items: Vec<Item>,
+    click_listeners: Vec<ClickListener>,
+}
+
+pub(crate) struct ClickListener {
+    pub(crate) area: Rect,
+    pub(crate) listener: Rc<ClickHandler>,
+}
+
+type ClickHandler = dyn Fn(&Point, &mut Window, &mut App);
+
+enum Item {
+    Quad {
+        rect: Rect,
+        radii: RoundedRectRadii,
+        background: Background,
+    },
+    Fill {
+        path: BezPath,
+        offset: Vec2,
+        background: Background,
+    },
+    Stroke {
+        path: BezPath,
+        offset: Vec2,
+        stroke: Stroke,
+    },
+    /// Boxed because a shaped line is about 3 kB, twenty times the other variants.
+    Text {
+        line: Box<ShapedLine>,
+        origin: Point,
+    },
+}
+
+impl Recording {
+    pub(crate) fn new(theme: Theme, pointer: Option<Point>) -> Self {
+        Self {
+            theme,
+            pointer,
+            reads_pointer: Cell::new(false),
+            items: Vec::new(),
+            click_listeners: Vec::new(),
+        }
+    }
+
+    pub(crate) fn reads_pointer(&self) -> bool {
+        self.reads_pointer.get()
+    }
+
+    pub(crate) fn click_listeners(&mut self) -> Vec<ClickListener> {
+        std::mem::take(&mut self.click_listeners)
+    }
+
+    /// Paints the recording with the chart's top left at `origin`.
+    pub(crate) fn replay(&self, origin: gpui::Point<Pixels>, window: &mut Window, cx: &mut App) {
+        let at = |local: Point| point(origin.x + px(local.x as f32), origin.y + px(local.y as f32));
+        for item in &self.items {
+            match item {
+                Item::Quad {
+                    rect,
+                    radii,
+                    background,
+                } => {
+                    let bounds = Bounds::new(
+                        at(rect.origin()),
+                        size(px(rect.width() as f32), px(rect.height() as f32)),
+                    );
+                    let corners = Corners {
+                        top_left: px(radii.top_left as f32),
+                        top_right: px(radii.top_right as f32),
+                        bottom_right: px(radii.bottom_right as f32),
+                        bottom_left: px(radii.bottom_left as f32),
+                    };
+                    window.paint_quad(gpui::fill(bounds, *background).corner_radii(corners));
+                }
+                Item::Fill {
+                    path,
+                    offset,
+                    background,
+                } => {
+                    let builder = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+                        fill_rule: FillRule::NonZero,
+                    }));
+                    if let Some(path) = built(builder, path, at(offset.to_point())) {
+                        window.paint_path(path, *background);
+                    }
+                }
+                Item::Stroke {
+                    path,
+                    offset,
+                    stroke,
+                } => {
+                    let builder = PathBuilder::stroke(px(stroke.width as f32));
+                    if let Some(path) = built(builder, path, at(offset.to_point())) {
+                        window.paint_path(path, stroke.paint);
+                    }
+                }
+                Item::Text { line, origin } => {
+                    let height = line.ascent + line.descent;
+                    line.paint(at(*origin), height, TextAlign::Left, None, window, cx)
+                        .ok();
+                }
+            }
+        }
+    }
+}
+
+/// Feeds `path` to `builder` and places its origin at `origin`. GPUI takes a curve's end point first.
+fn built(
+    mut builder: PathBuilder,
+    path: &BezPath,
+    origin: gpui::Point<Pixels>,
+) -> Option<gpui::Path> {
+    let at = |local: Point| point(px(local.x as f32), px(local.y as f32));
+    for element in path.elements() {
+        match *element {
+            PathEl::MoveTo(to) => builder.move_to(at(to)),
+            PathEl::LineTo(to) => builder.line_to(at(to)),
+            PathEl::QuadTo(control, to) => builder.curve_to(at(to), at(control)),
+            PathEl::CurveTo(first, second, to) => {
+                builder.cubic_bezier_to(at(to), at(first), at(second));
+            }
+            PathEl::ClosePath => builder.close(),
+        }
+    }
+    builder.translate(origin);
+    builder.build().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, red};
+    use kurbo::{Circle, Line};
+
+    use super::*;
+
+    fn record(cx: &mut TestAppContext, draw: impl FnOnce(&mut Frame<'_>)) -> Recording {
+        cx.add_empty_window().update(|window, cx| {
+            let mut recording = Recording::new(Theme::light(), Some(Point::new(30.0, 40.0)));
+            draw(&mut Frame::new(
+                window,
+                cx,
+                &mut recording,
+                Size::new(200.0, 100.0),
+            ));
+            recording
+        })
+    }
+
+    #[gpui::test]
+    fn rectangles_circles_and_rules_become_quads(cx: &mut TestAppContext) {
+        let recording = record(cx, |frame| {
+            frame.fill(Rect::new(10.0, 20.0, 30.0, 60.0), red());
+            frame.fill(Circle::new((50.0, 50.0), 4.0), red());
+            frame.stroke(Line::new((0.0, 10.0), (200.0, 10.0)), red());
+            frame.stroke(
+                Line::new((10.0, 0.0), (10.0, 100.0)),
+                Stroke::new(red()).width(3.0),
+            );
+        });
+        let rects: Vec<Rect> = recording
+            .items
+            .iter()
+            .map(|item| match item {
+                Item::Quad { rect, .. } => *rect,
+                _ => panic!("expected a quad"),
+            })
+            .collect();
+        assert_eq!(
+            rects,
+            [
+                Rect::new(10.0, 20.0, 30.0, 60.0),
+                Rect::new(46.0, 46.0, 54.0, 54.0),
+                Rect::new(0.0, 9.5, 200.0, 10.5),
+                Rect::new(8.5, 0.0, 11.5, 100.0),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn a_flipped_rectangle_is_normalized(cx: &mut TestAppContext) {
+        let recording = record(cx, |frame| {
+            frame.fill(Rect::new(30.0, 60.0, 10.0, 20.0), red())
+        });
+        assert!(matches!(
+            recording.items[..],
+            [Item::Quad { rect, .. }] if rect == Rect::new(10.0, 20.0, 30.0, 60.0)
+        ));
+    }
+
+    #[gpui::test]
+    fn slanted_lines_and_paths_stay_paths(cx: &mut TestAppContext) {
+        let recording = record(cx, |frame| {
+            frame.stroke(Line::new((0.0, 0.0), (10.0, 10.0)), red());
+            let mut triangle = BezPath::new();
+            triangle.move_to((0.0, 0.0));
+            triangle.line_to((10.0, 0.0));
+            triangle.line_to((5.0, 8.0));
+            triangle.close_path();
+            frame.fill(&triangle, red());
+        });
+        assert!(matches!(
+            recording.items[..],
+            [Item::Stroke { .. }, Item::Fill { .. }]
+        ));
+    }
+
+    #[gpui::test]
+    fn non_finite_shapes_are_skipped(cx: &mut TestAppContext) {
+        let recording = record(cx, |frame| {
+            frame.fill(Rect::new(0.0, f64::NAN, 10.0, 10.0), red());
+            frame.fill(Circle::new((f64::INFINITY, 0.0), 2.0), red());
+            frame.stroke(Line::new((0.0, 0.0), (f64::NAN, 5.0)), red());
+            frame.stroke(Line::new((10.0, f64::NAN), (10.0, 5.0)), red());
+            let mut broken = BezPath::new();
+            broken.move_to((0.0, 0.0));
+            broken.line_to((f64::NAN, 1.0));
+            frame.stroke(&broken, red());
+            frame.fill(BezPath::new(), red());
+            frame.draw(crate::Label::new("lost").at((f64::NAN, 0.0)));
+        });
+        assert!(recording.items.is_empty());
+    }
+
+    #[gpui::test]
+    fn an_inset_frame_has_its_own_origin_and_size(cx: &mut TestAppContext) {
+        let recording = record(cx, |frame| {
+            let margin = Margin {
+                top: 10.0,
+                right: 20.0,
+                bottom: 30.0,
+                left: 40.0,
+            };
+            let mut plot = frame.inset(margin);
+            assert_eq!((plot.width(), plot.height()), (140.0, 60.0));
+            assert_eq!(plot.x_range(), (0.0, 140.0));
+            assert_eq!(plot.y_range(), (60.0, 0.0));
+            plot.fill(Rect::new(0.0, 0.0, 5.0, 5.0), red());
+            let mut slant = BezPath::new();
+            slant.move_to((0.0, 0.0));
+            slant.line_to((5.0, 5.0));
+            plot.stroke(slant, red());
+        });
+        assert!(matches!(
+            recording.items[..],
+            [Item::Quad { rect, .. }, Item::Stroke { offset, .. }]
+                if rect == Rect::new(40.0, 10.0, 45.0, 15.0) && offset == Vec2::new(40.0, 10.0)
+        ));
+    }
+
+    #[gpui::test]
+    fn the_pointer_is_reported_in_frame_coordinates_and_only_inside(cx: &mut TestAppContext) {
+        let recording = record(cx, |frame| {
+            assert_eq!(frame.pointer(), Some(Point::new(30.0, 40.0)));
+            let near = Margin {
+                top: 10.0,
+                left: 10.0,
+                ..Margin::default()
+            };
+            assert_eq!(frame.inset(near).pointer(), Some(Point::new(20.0, 30.0)));
+            let past = Margin {
+                left: 50.0,
+                ..Margin::default()
+            };
+            assert_eq!(frame.inset(past).pointer(), None);
+        });
+        assert!(recording.reads_pointer());
+    }
+
+    #[gpui::test]
+    fn labels_are_placed_from_their_measured_size(cx: &mut TestAppContext) {
+        let recording = record(cx, |frame| {
+            let width = frame.measure(&"abcd".into(), 10.0);
+            assert!(width > 0.0);
+            frame.draw(
+                crate::Label::new("abcd")
+                    .size(10.0)
+                    .at((100.0, 50.0))
+                    .left_of(),
+            );
+            frame.draw(
+                crate::Label::new("abcd")
+                    .size(10.0)
+                    .at((100.0, 50.0))
+                    .centered(),
+            );
+            frame.draw(crate::Label::new("abcd").size(10.0).at((100.0, 50.0)));
+        });
+        let lefts: Vec<f64> = recording
+            .items
+            .iter()
+            .map(|item| match item {
+                Item::Text { line, origin } => origin.x + f64::from(line.width()),
+                _ => panic!("expected text"),
+            })
+            .collect();
+        let width = lefts[2] - 100.0;
+        assert_eq!(lefts, [100.0, 100.0 + width / 2.0, 100.0 + width]);
+    }
+}

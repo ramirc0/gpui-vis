@@ -1,0 +1,132 @@
+//! The chart element inside a view: sizing, hover and clicks.
+
+use std::{cell::RefCell, rc::Rc};
+
+use gpui::{
+    Context, Entity, IntoElement, Modifiers, ParentElement, Render, Styled, TestAppContext,
+    VisualTestContext, Window, div, point, px,
+};
+use gpui_vis::{Margin, Point, chart};
+
+/// What the chart's closure saw on each run, and the clicks it was told about.
+#[derive(Default)]
+struct Seen {
+    sizes: Vec<(f64, f64)>,
+    pointers: Vec<Option<Point>>,
+    clicks: Vec<Point>,
+}
+
+struct Host {
+    seen: Rc<RefCell<Seen>>,
+    shows_chart: bool,
+}
+
+const MARGIN: Margin = Margin {
+    top: 10.0,
+    right: 10.0,
+    bottom: 20.0,
+    left: 30.0,
+};
+
+impl Render for Host {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let seen = self.seen.clone();
+        let chart = chart(move |frame| {
+            seen.borrow_mut()
+                .sizes
+                .push((frame.width(), frame.height()));
+            let mut plot = frame.inset(MARGIN);
+            seen.borrow_mut().pointers.push(plot.pointer());
+            plot.on_click(move |at, _, _| seen.borrow_mut().clicks.push(*at));
+        });
+        div()
+            .pt(px(50.))
+            .pl(px(100.))
+            .children(self.shows_chart.then(|| chart.w(px(400.)).h(px(300.))))
+    }
+}
+
+fn host(
+    cx: &mut TestAppContext,
+    shows_chart: bool,
+) -> (Rc<RefCell<Seen>>, Entity<Host>, &mut VisualTestContext) {
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let (view, cx) = cx.add_window_view({
+        let seen = seen.clone();
+        move |_, _| Host { seen, shows_chart }
+    });
+    (seen, view, cx)
+}
+
+#[gpui::test]
+fn the_frame_has_the_size_of_the_element(cx: &mut TestAppContext) {
+    let (seen, _, _) = host(cx, true);
+    assert_eq!(seen.borrow().sizes.last(), Some(&(400.0, 300.0)));
+}
+
+#[gpui::test]
+fn moving_the_pointer_redraws_with_its_position_in_the_frame(cx: &mut TestAppContext) {
+    let (seen, _, cx) = host(cx, true);
+    assert_eq!(seen.borrow().pointers.last(), Some(&None));
+
+    cx.simulate_mouse_move(point(px(200.), px(100.)), None, Modifiers::default());
+    assert_eq!(
+        seen.borrow().pointers.last(),
+        Some(&Some(Point::new(70.0, 40.0)))
+    );
+
+    cx.simulate_mouse_move(point(px(210.), px(100.)), None, Modifiers::default());
+    assert_eq!(
+        seen.borrow().pointers.last(),
+        Some(&Some(Point::new(80.0, 40.0)))
+    );
+}
+
+#[gpui::test]
+fn the_pointer_is_gone_in_the_margin_and_outside_the_chart(cx: &mut TestAppContext) {
+    let (seen, _, cx) = host(cx, true);
+    cx.simulate_mouse_move(point(px(200.), px(100.)), None, Modifiers::default());
+    assert!(seen.borrow().pointers.last().unwrap().is_some());
+
+    cx.simulate_mouse_move(point(px(110.), px(100.)), None, Modifiers::default());
+    assert_eq!(seen.borrow().pointers.last(), Some(&None));
+
+    cx.simulate_mouse_move(point(px(200.), px(100.)), None, Modifiers::default());
+    cx.simulate_mouse_move(point(px(50.), px(20.)), None, Modifiers::default());
+    assert_eq!(seen.borrow().pointers.last(), Some(&None));
+}
+
+#[gpui::test]
+fn a_chart_that_appears_under_a_still_pointer_finds_it_on_the_next_frame(cx: &mut TestAppContext) {
+    let (seen, view, cx) = host(cx, false);
+    cx.simulate_mouse_move(point(px(200.), px(100.)), None, Modifiers::default());
+    assert!(seen.borrow().pointers.is_empty());
+
+    view.update(cx, |host, cx| {
+        host.shows_chart = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(seen.borrow().pointers.last(), Some(&None));
+
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    assert_eq!(
+        seen.borrow().pointers.last(),
+        Some(&Some(Point::new(70.0, 40.0)))
+    );
+}
+
+#[gpui::test]
+fn a_click_reaches_the_listener_in_frame_coordinates(cx: &mut TestAppContext) {
+    let (seen, _, cx) = host(cx, true);
+    cx.simulate_click(point(px(200.), px(100.)), Modifiers::default());
+    assert_eq!(seen.borrow().clicks, [Point::new(70.0, 40.0)]);
+}
+
+#[gpui::test]
+fn a_click_in_the_margin_or_outside_is_ignored(cx: &mut TestAppContext) {
+    let (seen, _, cx) = host(cx, true);
+    cx.simulate_click(point(px(110.), px(100.)), Modifiers::default());
+    cx.simulate_click(point(px(50.), px(20.)), Modifiers::default());
+    assert!(seen.borrow().clicks.is_empty());
+}

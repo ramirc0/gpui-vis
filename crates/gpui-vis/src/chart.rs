@@ -1,0 +1,260 @@
+//! The chart element.
+
+use std::{cell::Cell, panic::Location, rc::Rc};
+
+use gpui::{
+    App, Bounds, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
+    LayoutId, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Refineable as _, Style, StyleRefinement, Styled, Window, relative,
+};
+use kurbo::{Point, Size};
+
+use crate::{
+    Frame, Theme,
+    frame::{ClickListener, Recording},
+};
+
+/// Creates a chart that draws with `draw`.
+///
+/// The closure runs once per frame, after layout, so the [`Frame`] it receives
+/// knows its size. The chart fills its parent unless sized with GPUI's style
+/// methods such as `w` and `h`.
+///
+/// Charts built in a loop share one call site. Give each its own [`Chart::id`].
+#[track_caller]
+pub fn chart(draw: impl FnOnce(&mut Frame<'_>) + 'static) -> Chart {
+    let source = Location::caller();
+    Chart {
+        draw: Some(Box::new(draw)),
+        id: ElementId::CodeLocation(*source),
+        source,
+        style: StyleRefinement::default(),
+        theme: None,
+    }
+}
+
+/// A GPUI element that draws a chart. Create it with [`chart`].
+pub struct Chart {
+    draw: Option<Box<DrawChart>>,
+    id: ElementId,
+    source: &'static Location<'static>,
+    style: StyleRefinement,
+    theme: Option<Theme>,
+}
+
+type DrawChart = dyn FnOnce(&mut Frame<'_>);
+
+impl Chart {
+    /// Sets the identity that keeps the chart's pointer state between frames.
+    ///
+    /// The default is the call site of [`chart`].
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = id.into();
+        self
+    }
+
+    /// Sets the theme. By default the chart follows the window's light or dark appearance.
+    pub fn theme(mut self, theme: Theme) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+}
+
+impl Styled for Chart {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+/// Pointer state that outlives one frame.
+#[derive(Clone, Default)]
+struct Pointer {
+    hovered: Rc<Cell<bool>>,
+    /// Set when the pointer leaves the window, because GPUI keeps the last position.
+    exited: Rc<Cell<bool>>,
+    pressed: Rc<Cell<bool>>,
+}
+
+/// What prepaint hands to paint.
+pub struct Prepainted {
+    recording: Recording,
+    hitbox: Hitbox,
+    pointer: Pointer,
+}
+
+impl Element for Chart {
+    type RequestLayoutState = Style;
+    type PrepaintState = Option<Prepainted>;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static Location<'static>> {
+        Some(self.source)
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Style) {
+        let mut style = Style::default();
+        style.refine(&self.style);
+        if self.style.size.width.is_none() {
+            style.size.width = relative(1.).into();
+        }
+        if self.style.size.height.is_none() {
+            style.size.height = relative(1.).into();
+        }
+        (window.request_layout(style.clone(), [], cx), style)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        style: &mut Style,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Prepainted> {
+        let pointer = window.with_element_state(id?, |state: Option<Pointer>, _| {
+            let state = state.unwrap_or_default();
+            (state.clone(), state)
+        });
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let position = (pointer.hovered.get() && !pointer.exited.get())
+            .then(|| window.mouse_position())
+            .filter(|position| bounds.contains(position))
+            .map(|position| local(position, bounds));
+        let theme = self
+            .theme
+            .take()
+            .unwrap_or_else(|| Theme::matching(window.appearance()));
+        let mut recording = Recording::new(theme, position);
+        let size = Size::new(bounds.size.width.into(), bounds.size.height.into());
+        let draw = self.draw.take()?;
+        if size.width > 0.0 && size.height > 0.0 {
+            window.with_text_style(style.text_style().cloned(), |window| {
+                draw(&mut Frame::new(window, cx, &mut recording, size));
+            });
+        }
+        Some(Prepainted {
+            recording,
+            hitbox,
+            pointer,
+        })
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        style: &mut Style,
+        prepainted: &mut Option<Prepainted>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(prepainted) = prepainted else { return };
+        let recording = &mut prepainted.recording;
+        style.paint(bounds, window, cx, |window, cx| {
+            recording.replay(bounds.origin, window, cx);
+        });
+        track_hover(
+            &prepainted.pointer,
+            &prepainted.hitbox,
+            recording.reads_pointer(),
+            window,
+        );
+        let listeners = recording.click_listeners();
+        if !listeners.is_empty() {
+            track_clicks(&prepainted.pointer, &prepainted.hitbox, listeners, window);
+        }
+    }
+}
+
+fn local(position: gpui::Point<Pixels>, bounds: Bounds<Pixels>) -> Point {
+    Point::new(
+        f64::from(position.x - bounds.origin.x),
+        f64::from(position.y - bounds.origin.y),
+    )
+}
+
+/// Keeps the hover state current and redraws the view when a chart that reads the pointer needs it.
+///
+/// A hitbox inserted this frame cannot report hover during this frame's
+/// prepaint. Hover is therefore stored here, during paint and from listeners,
+/// and read on the next prepaint.
+fn track_hover(pointer: &Pointer, hitbox: &Hitbox, reads_pointer: bool, window: &mut Window) {
+    let hovered = !pointer.exited.get() && hitbox.is_hovered(window);
+    if pointer.hovered.replace(hovered) != hovered && reads_pointer {
+        window.request_animation_frame();
+    }
+    let view = window.current_view();
+    window.on_mouse_event({
+        let (pointer, hitbox) = (pointer.clone(), hitbox.clone());
+        move |_: &MouseMoveEvent, phase, window, cx| {
+            if !phase.bubble() {
+                return;
+            }
+            pointer.exited.set(false);
+            let hovered = hitbox.is_hovered(window);
+            let was_hovered = pointer.hovered.replace(hovered);
+            if reads_pointer && (hovered || was_hovered) {
+                cx.notify(view);
+            }
+        }
+    });
+    window.on_mouse_event({
+        let pointer = pointer.clone();
+        move |_: &MouseExitEvent, phase, _, cx| {
+            if !phase.bubble() {
+                return;
+            }
+            pointer.exited.set(true);
+            if pointer.hovered.replace(false) && reads_pointer {
+                cx.notify(view);
+            }
+        }
+    });
+}
+
+/// Reports a left press and release inside the chart to the listeners whose frames contain the release.
+fn track_clicks(
+    pointer: &Pointer,
+    hitbox: &Hitbox,
+    listeners: Vec<ClickListener>,
+    window: &mut Window,
+) {
+    window.on_mouse_event({
+        let (pointer, hitbox) = (pointer.clone(), hitbox.clone());
+        move |event: &MouseDownEvent, phase, window, _| {
+            if phase.bubble() && event.button == MouseButton::Left && hitbox.is_hovered(window) {
+                pointer.pressed.set(true);
+            }
+        }
+    });
+    window.on_mouse_event({
+        let (pointer, hitbox) = (pointer.clone(), hitbox.clone());
+        move |event: &MouseUpEvent, phase, window, cx| {
+            if !phase.bubble() || event.button != MouseButton::Left {
+                return;
+            }
+            if !pointer.pressed.replace(false) || !hitbox.is_hovered(window) {
+                return;
+            }
+            let position = local(event.position, hitbox.bounds);
+            for click in listeners
+                .iter()
+                .filter(|click| click.area.contains(position))
+            {
+                let origin = click.area.origin().to_vec2();
+                (click.listener)(&(position - origin), window, cx);
+            }
+        }
+    });
+}
