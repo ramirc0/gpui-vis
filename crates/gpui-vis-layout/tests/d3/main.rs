@@ -31,3 +31,4 @@ mod shape_curve_monotone;
 mod shape_curve_natural;
 mod shape_curve_step;
 mod shape_line;
+mod shape_radial;
