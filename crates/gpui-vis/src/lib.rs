@@ -25,6 +25,7 @@ mod chart;
 mod frame;
 pub mod grid;
 mod label;
+mod legend;
 mod stroke;
 mod theme;
 
@@ -35,5 +36,6 @@ pub use gpui_vis_layout::shape::Curve;
 pub use gpui_vis_layout::{format, jiff, scale, shape};
 pub use kurbo::{self, BezPath, Circle, Line, Point, Rect, RoundedRect, Shape};
 pub use label::Label;
+pub use legend::{Legend, Swatch};
 pub use stroke::Stroke;
 pub use theme::Theme;
