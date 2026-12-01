@@ -14,6 +14,8 @@ struct Seen {
     sizes: Vec<(f64, f64)>,
     pointers: Vec<Option<Point>>,
     clicks: Vec<Point>,
+    /// Clicks as the plot area reports them when its origin is moved to its center.
+    centered_clicks: Vec<Point>,
 }
 
 struct Host {
@@ -37,6 +39,9 @@ impl Render for Host {
                 .push((frame.width(), frame.height()));
             let mut plot = frame.inset(MARGIN);
             seen.borrow_mut().pointers.push(plot.pointer());
+            let centered = seen.clone();
+            plot.translated(plot.center())
+                .on_click(move |at, _, _| centered.borrow_mut().centered_clicks.push(*at));
             plot.on_click(move |at, _, _| seen.borrow_mut().clicks.push(*at));
         });
         div()
@@ -121,6 +126,7 @@ fn a_click_reaches_the_listener_in_frame_coordinates(cx: &mut TestAppContext) {
     let (seen, _, cx) = host(cx, true);
     cx.simulate_click(point(px(200.), px(100.)), Modifiers::default());
     assert_eq!(seen.borrow().clicks, [Point::new(70.0, 40.0)]);
+    assert_eq!(seen.borrow().centered_clicks, [Point::new(-110.0, -95.0)]);
 }
 
 #[gpui::test]
@@ -129,6 +135,7 @@ fn a_click_in_the_margin_or_outside_is_ignored(cx: &mut TestAppContext) {
     cx.simulate_click(point(px(110.), px(100.)), Modifiers::default());
     cx.simulate_click(point(px(50.), px(20.)), Modifiers::default());
     assert!(seen.borrow().clicks.is_empty());
+    assert!(seen.borrow().centered_clicks.is_empty());
 }
 
 struct Clipping;

@@ -136,7 +136,7 @@ impl<'a, S: Positional> Grid<'a, S> {
 impl<S: Positional> Draw for Grid<'_, S> {
     fn draw(self, frame: &mut Frame<'_>) {
         let stroke = self.stroke.unwrap_or_else(|| frame.theme().grid.into());
-        let (width, height) = (frame.width(), frame.height());
+        let ((left, right), (bottom, top)) = (frame.x_range(), frame.y_range());
         let marks = self.marks.unwrap_or_else(|| {
             let count = self.ticks.unwrap_or_else(|| match self.direction {
                 Direction::Rows => axis::vertical_tick_count(self.scale.range()),
@@ -148,8 +148,8 @@ impl<S: Positional> Draw for Grid<'_, S> {
             let at = mark.position;
             frame.stroke(
                 match self.direction {
-                    Direction::Rows => Line::new((0.0, at), (width, at)),
-                    Direction::Columns => Line::new((at, 0.0), (at, height)),
+                    Direction::Rows => Line::new((left, at), (right, at)),
+                    Direction::Columns => Line::new((at, top), (at, bottom)),
                 },
                 stroke,
             );

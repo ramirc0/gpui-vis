@@ -296,8 +296,7 @@ fn track_clicks(
                 .iter()
                 .filter(|click| click.area.contains(position))
             {
-                let origin = click.area.origin().to_vec2();
-                (click.listener)(&(position - origin), window, cx);
+                (click.listener)(&(position - click.offset), window, cx);
             }
         }
     });

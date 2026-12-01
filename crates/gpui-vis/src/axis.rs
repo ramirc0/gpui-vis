@@ -246,11 +246,12 @@ impl<S: Positional> Draw for Axis<'_, S> {
         let (color, font_size) = (frame.theme().axis, frame.theme().font_size);
         let horizontal = matches!(self.edge, Edge::Bottom | Edge::Top);
         // `across` runs away from the frame: down, up, left or right of the axis line.
+        let ((left, right), (bottom, top)) = (frame.x_range(), frame.y_range());
         let (line, outward) = match self.edge {
-            Edge::Bottom => (frame.height() + self.offset, 1.0),
-            Edge::Top => (-self.offset, -1.0),
-            Edge::Left => (-self.offset, -1.0),
-            Edge::Right => (frame.width() + self.offset, 1.0),
+            Edge::Bottom => (bottom + self.offset, 1.0),
+            Edge::Top => (top - self.offset, -1.0),
+            Edge::Left => (left - self.offset, -1.0),
+            Edge::Right => (right + self.offset, 1.0),
         };
         let point = |along: f64, across: f64| {
             if horizontal {

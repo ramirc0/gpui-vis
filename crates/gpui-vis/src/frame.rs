@@ -54,8 +54,10 @@ pub struct Frame<'a> {
     window: &'a mut Window,
     cx: &'a mut App,
     recording: &'a mut Recording,
+    /// From this frame's coordinates to the chart's.
     offset: Vec2,
-    size: Size,
+    /// The frame's rectangle in its own coordinates. It starts at the origin unless the frame is translated.
+    area: Rect,
     /// The rectangle that drawing is cut to, in the chart's coordinates.
     clip: Option<Rect>,
 }
@@ -72,34 +74,37 @@ impl<'a> Frame<'a> {
             cx,
             recording,
             offset: Vec2::ZERO,
-            size,
+            area: size.to_rect(),
             clip: None,
         }
     }
 
     /// Returns the frame's width in pixels.
     pub fn width(&self) -> f64 {
-        self.size.width
+        self.area.width()
     }
 
     /// Returns the frame's height in pixels.
     pub fn height(&self) -> f64 {
-        self.size.height
+        self.area.height()
     }
 
     /// Returns the frame's middle point.
     pub fn center(&self) -> Point {
-        Point::new(self.size.width / 2.0, self.size.height / 2.0)
+        self.area.center()
     }
 
-    /// Returns the range for a horizontal scale: from `0` to the width.
+    /// Returns the range for a horizontal scale: from the left edge to the
+    /// right one, which is from `0` to the width unless the frame is translated.
     pub fn x_range(&self) -> (f64, f64) {
-        (0.0, self.size.width)
+        (self.area.x0, self.area.x1)
     }
 
-    /// Returns the range for a vertical scale: from the height to `0`, so larger values sit higher.
+    /// Returns the range for a vertical scale: from the bottom edge to the top
+    /// one, so larger values sit higher. That is from the height to `0`
+    /// unless the frame is translated.
     pub fn y_range(&self) -> (f64, f64) {
-        (self.size.height, 0.0)
+        (self.area.y1, self.area.y0)
     }
 
     /// Returns the frame that remains inside `margin`, with its own origin.
@@ -110,11 +115,45 @@ impl<'a> Frame<'a> {
             window: self.window,
             cx: self.cx,
             recording: self.recording,
-            offset: self.offset + Vec2::new(margin.left, margin.top),
-            size: Size::new(
-                (self.size.width - margin.left - margin.right).max(0.0),
-                (self.size.height - margin.top - margin.bottom).max(0.0),
-            ),
+            offset: self.offset + self.area.origin().to_vec2() + Vec2::new(margin.left, margin.top),
+            area: Size::new(
+                (self.area.width() - margin.left - margin.right).max(0.0),
+                (self.area.height() - margin.top - margin.bottom).max(0.0),
+            )
+            .to_rect(),
+            clip: self.clip,
+        }
+    }
+
+    /// Returns this frame again with its origin moved to `origin`.
+    ///
+    /// Shapes built about the origin, such as a [`Sector`](crate::shape::Sector)
+    /// or a point from [`polar`](crate::shape::polar), then need no offset. The frame
+    /// covers the same rectangle, so its ranges start below zero. This frame
+    /// is borrowed until the returned one is dropped.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{chart, shape};
+    ///
+    /// let element = chart(|frame| {
+    ///     let radius = frame.width().min(frame.height()) / 2.0;
+    ///     let mut donut = frame.translated(frame.center());
+    ///     for slice in shape::Pie::new().slices([3.0, 2.0, 1.0]) {
+    ///         let color = donut.theme().palette[slice.index];
+    ///         donut.fill(slice.sector(radius * 0.6, radius).path(), color);
+    ///     }
+    /// });
+    /// ```
+    pub fn translated(&mut self, origin: impl Into<Point>) -> Frame<'_> {
+        let origin = origin.into().to_vec2();
+        Frame {
+            window: self.window,
+            cx: self.cx,
+            recording: self.recording,
+            offset: self.offset + origin,
+            area: self.area - origin,
             clip: self.clip,
         }
     }
@@ -141,13 +180,13 @@ impl<'a> Frame<'a> {
     /// });
     /// ```
     pub fn clipped(&mut self) -> Frame<'_> {
-        let area = self.size.to_rect() + self.offset;
+        let area = self.area + self.offset;
         Frame {
             window: self.window,
             cx: self.cx,
             recording: self.recording,
             offset: self.offset,
-            size: self.size,
+            area: self.area,
             clip: Some(self.clip.map_or(area, |clip| clip.intersect(area))),
         }
     }
@@ -241,7 +280,7 @@ impl<'a> Frame<'a> {
     pub fn pointer(&self) -> Option<Point> {
         self.recording.reads_pointer.set(true);
         let pointer = self.recording.pointer? - self.offset;
-        self.size.to_rect().contains(pointer).then_some(pointer)
+        self.area.contains(pointer).then_some(pointer)
     }
 
     /// Calls `listener` with the position of each click inside this frame.
@@ -250,7 +289,8 @@ impl<'a> Frame<'a> {
     /// `cx.listener` fits, so a click can update the view.
     pub fn on_click(&mut self, listener: impl Fn(&Point, &mut Window, &mut App) + 'static) {
         self.recording.click_listeners.push(ClickListener {
-            area: self.size.to_rect() + self.offset,
+            area: self.area + self.offset,
+            offset: self.offset,
             listener: Rc::new(listener),
         });
     }
@@ -470,7 +510,10 @@ pub(crate) struct Tooltip {
 }
 
 pub(crate) struct ClickListener {
+    /// The listening frame, in the chart's coordinates.
     pub(crate) area: Rect,
+    /// From the listening frame's coordinates to the chart's.
+    pub(crate) offset: Vec2,
     pub(crate) listener: Rc<ClickHandler>,
 }
 
@@ -851,6 +894,63 @@ mod tests {
             [Item::Quad { rect, .. }, Item::Stroke { offset, .. }]
                 if rect == Rect::new(40.0, 10.0, 45.0, 15.0) && offset == Vec2::new(40.0, 10.0)
         ));
+    }
+
+    #[gpui::test]
+    fn a_translated_frame_draws_around_its_new_origin(cx: &mut TestAppContext) {
+        let recording = record(cx, |frame| {
+            let margin = Margin {
+                top: 10.0,
+                left: 40.0,
+                ..Margin::default()
+            };
+            let mut plot = frame.inset(margin);
+            let mut centered = plot.translated(plot.center());
+            assert_eq!((centered.width(), centered.height()), (160.0, 90.0));
+            assert_eq!(centered.center(), Point::ORIGIN);
+            assert_eq!(centered.x_range(), (-80.0, 80.0));
+            assert_eq!(centered.y_range(), (45.0, -45.0));
+            centered.fill(Rect::new(0.0, 0.0, 5.0, 5.0), red());
+            let mut slant = BezPath::new();
+            slant.move_to((0.0, 0.0));
+            slant.line_to((5.0, 5.0));
+            centered.stroke(slant, red());
+            centered
+                .clipped()
+                .fill(Rect::new(0.0, 0.0, 1.0, 1.0), red());
+
+            let mut corner = centered.inset(Margin::default());
+            assert_eq!(corner.x_range(), (0.0, 160.0));
+            corner.fill(Rect::new(0.0, 0.0, 1.0, 1.0), red());
+        });
+        assert!(matches!(
+            recording.items[..],
+            [
+                Item::Quad { rect, .. },
+                Item::Stroke { offset, .. },
+                Item::Clip(Some(clip)),
+                Item::Quad { .. },
+                Item::Clip(None),
+                Item::Quad { rect: corner, .. },
+            ] if rect == Rect::new(120.0, 55.0, 125.0, 60.0)
+                && offset == Vec2::new(120.0, 55.0)
+                && clip == Rect::new(40.0, 10.0, 200.0, 100.0)
+                && corner == Rect::new(40.0, 10.0, 41.0, 11.0)
+        ));
+    }
+
+    #[gpui::test]
+    fn a_translated_frame_reports_the_pointer_from_its_new_origin(cx: &mut TestAppContext) {
+        record(cx, |frame| {
+            let centered = frame.translated(frame.center());
+            assert_eq!(centered.pointer(), Some(Point::new(-70.0, -10.0)));
+            let past = Margin {
+                left: 50.0,
+                ..Margin::default()
+            };
+            let mut plot = frame.inset(past);
+            assert_eq!(plot.translated((10.0, 10.0)).pointer(), None);
+        });
     }
 
     #[gpui::test]
