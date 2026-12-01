@@ -9,6 +9,8 @@ use crate::{Draw, Frame, Label};
 const TICK_LENGTH: f64 = 6.0;
 const UNLABELED_TICK_LENGTH: f64 = 4.0;
 const LABEL_GAP: f64 = 3.0;
+/// The least space between two labels along the axis. A label that would come closer is dropped.
+const LABEL_SPACING: f64 = 4.0;
 
 /// Returns an axis along the bottom edge of the frame it is drawn into.
 ///
@@ -77,6 +79,8 @@ pub fn right<S: Positional>(scale: &S) -> Axis<'_, S> {
 /// An axis for one scale. Create it with [`bottom`], [`top`], [`left`] or [`right`], then pass it to [`Frame::draw`].
 ///
 /// The axis draws outside the frame, so the frame needs a margin on that side.
+/// Where labels would run into each other, the later one is dropped and its
+/// tick drawn shorter.
 ///
 /// # Examples
 ///
@@ -94,10 +98,12 @@ pub struct Axis<'a, S: Positional> {
     edge: Edge,
     ticks: Option<usize>,
     marks: Option<Vec<Tick<S::Value>>>,
-    format: Option<Box<dyn Fn(&S::Value) -> String + 'a>>,
+    format: Option<Box<LabelFormat<'a, S::Value>>>,
     title: Option<SharedString>,
     offset: f64,
 }
+
+type LabelFormat<'a, V> = dyn Fn(&V) -> String + 'a;
 
 #[derive(Clone, Copy)]
 enum Edge {
@@ -266,23 +272,26 @@ impl<S: Positional> Draw for Axis<'_, S> {
 
         frame.stroke(Line::new(point(start, 0.0), point(end, 0.0)), color);
         let mut widest = 0.0f64;
+        let mut last_label: Option<(f64, f64)> = None;
         for mark in marks {
-            let text = match &self.format {
+            let at = mark.position;
+            let text = SharedString::from(match &self.format {
                 Some(format) => format(&mark.value),
                 None => mark.label,
-            };
-            let length = if text.is_empty() {
-                UNLABELED_TICK_LENGTH
-            } else {
-                TICK_LENGTH
-            };
-            let at = mark.position;
-            frame.stroke(Line::new(point(at, 0.0), point(at, length)), color);
-            if text.is_empty() {
+            });
+            let width = frame.measure(&text, font_size);
+            let extent = if horizontal { width } else { font_size };
+            let fits = last_label.is_none_or(|(last_at, last_extent)| {
+                (at - last_at).abs() >= (extent + last_extent) / 2.0 + LABEL_SPACING
+            });
+            if text.is_empty() || !fits {
+                let end = point(at, UNLABELED_TICK_LENGTH);
+                frame.stroke(Line::new(point(at, 0.0), end), color);
                 continue;
             }
-            let text = SharedString::from(text);
-            widest = widest.max(frame.measure(&text, font_size));
+            frame.stroke(Line::new(point(at, 0.0), point(at, TICK_LENGTH)), color);
+            widest = widest.max(width);
+            last_label = Some((at, extent));
             let label = Label::new(text).at(point(at, label_offset));
             frame.draw(match self.edge {
                 Edge::Bottom => label.below(),
@@ -430,6 +439,22 @@ mod tests {
         let lengths: Vec<f64> = recording.quads()[1..].iter().map(Rect::height).collect();
         assert_eq!(lengths, [6.0, 6.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 6.0]);
         assert_eq!(labels(&recording.texts()), ["1", "2", "10"]);
+    }
+
+    #[gpui::test]
+    fn labels_that_would_collide_are_dropped_and_their_ticks_shortened(cx: &mut TestAppContext) {
+        let crowded = Linear::new([0.0, 10.0], (0.0, 40.0));
+        let recording = record(cx, |frame| frame.draw(bottom(&crowded).ticks(10)));
+        assert_eq!(labels(&recording.texts()), ["0", "3", "6", "9"]);
+        let lengths: Vec<f64> = recording.quads()[1..].iter().map(Rect::height).collect();
+        assert_eq!(
+            lengths,
+            [6.0, 4.0, 4.0, 6.0, 4.0, 4.0, 6.0, 4.0, 4.0, 6.0, 4.0]
+        );
+
+        let stacked = Linear::new([0.0, 10.0], (40.0, 0.0));
+        let recording = record(cx, |frame| frame.draw(left(&stacked).ticks(10)));
+        assert_eq!(labels(&recording.texts()), ["0", "4", "8"]);
     }
 
     #[gpui::test]
