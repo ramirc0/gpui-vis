@@ -6,7 +6,7 @@ use gpui::{
     App, Background, Bounds, Corners, FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels,
     ShapedLine, SharedString, TextAlign, TextRun, Window, point, px, size,
 };
-use kurbo::{BezPath, PathEl, Point, Rect, RoundedRectRadii, Shape, Size, Vec2};
+use kurbo::{BezPath, ParamCurve, PathEl, Point, Rect, RoundedRectRadii, Shape, Size, Vec2};
 
 use crate::{Stroke, Theme};
 
@@ -140,20 +140,32 @@ impl<'a> Frame<'a> {
         if let Some(line) = shape.as_line()
             && (line.p0.x == line.p1.x || line.p0.y == line.p1.y)
         {
-            if line.is_finite() {
+            let length = (line.p1 - line.p0).hypot();
+            if line.is_finite() && length > 0.0 {
                 let hairline = 1.0 / f64::from(self.window.scale_factor());
                 let half = stroke.width.max(hairline) / 2.0;
-                let rule = Rect::from_points(line.p0, line.p1);
-                let rule = if line.p0.x == line.p1.x {
-                    rule.inflate(half, 0.0)
-                } else {
-                    rule.inflate(0.0, half)
+                // A period below one device pixel would draw as a solid line, in far more quads.
+                let (dash, period) = match stroke.dash {
+                    Some((dash, gap)) if dash + gap >= hairline => (dash, dash + gap),
+                    _ => (length, f64::INFINITY),
                 };
-                self.quad(
-                    rule,
-                    RoundedRectRadii::from_single_radius(0.0),
-                    stroke.paint,
-                );
+                let mut start = 0.0;
+                while start < length {
+                    let end = (start + dash).min(length);
+                    let rule =
+                        Rect::from_points(line.eval(start / length), line.eval(end / length));
+                    let rule = if line.p0.x == line.p1.x {
+                        rule.inflate(half, 0.0)
+                    } else {
+                        rule.inflate(0.0, half)
+                    };
+                    self.quad(
+                        rule,
+                        RoundedRectRadii::from_single_radius(0.0),
+                        stroke.paint,
+                    );
+                    start += period;
+                }
             }
             return;
         }
@@ -349,7 +361,10 @@ impl Recording {
                     offset,
                     stroke,
                 } => {
-                    let builder = PathBuilder::stroke(px(stroke.width as f32));
+                    let mut builder = PathBuilder::stroke(px(stroke.width as f32));
+                    if let Some((dash, gap)) = stroke.dash {
+                        builder = builder.dash_array(&[px(dash as f32), px(gap as f32)]);
+                    }
                     if let Some(path) = built(builder, path, at(offset.to_point())) {
                         window.paint_path(path, stroke.paint);
                     }
@@ -434,6 +449,45 @@ mod tests {
                 Rect::new(8.5, 0.0, 11.5, 100.0),
             ]
         );
+    }
+
+    #[gpui::test]
+    fn a_dashed_rule_becomes_one_quad_per_dash(cx: &mut TestAppContext) {
+        let recording = record(cx, |frame| {
+            let dashed = Stroke::new(red()).dashed(4.0, 2.0);
+            frame.stroke(Line::new((0.0, 10.0), (15.0, 10.0)), dashed);
+            frame.stroke(Line::new((20.0, 30.0), (20.0, 21.0)), dashed);
+        });
+        let rects: Vec<Rect> = recording
+            .items
+            .iter()
+            .map(|item| match item {
+                Item::Quad { rect, .. } => *rect,
+                _ => panic!("expected a quad"),
+            })
+            .collect();
+        assert_eq!(
+            rects,
+            [
+                Rect::new(0.0, 9.5, 4.0, 10.5),
+                Rect::new(6.0, 9.5, 10.0, 10.5),
+                Rect::new(12.0, 9.5, 15.0, 10.5),
+                Rect::new(19.5, 26.0, 20.5, 30.0),
+                Rect::new(19.5, 21.0, 20.5, 24.0),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn a_dashed_slanted_line_stays_one_path(cx: &mut TestAppContext) {
+        let recording = record(cx, |frame| {
+            let dashed = Stroke::new(red()).dashed(4.0, 2.0);
+            frame.stroke(Line::new((0.0, 0.0), (10.0, 10.0)), dashed);
+        });
+        assert!(matches!(
+            recording.items[..],
+            [Item::Stroke { stroke, .. }] if stroke.dash == Some((4.0, 2.0))
+        ));
     }
 
     #[gpui::test]
