@@ -622,6 +622,15 @@ pub(crate) fn load_svg_fonts(cx: &mut gpui::TestAppContext) {
 
 #[cfg(test)]
 impl Recording {
+    /// Returns the area of each recorded turned label, in chart coordinates.
+    pub(crate) fn turned_texts(&self) -> Vec<Rect> {
+        let area = |item: &Item| match item {
+            Item::TurnedText { area, .. } => Some(*area),
+            _ => None,
+        };
+        self.items.iter().filter_map(area).collect()
+    }
+
     /// Returns the recorded quads, in chart coordinates. Rules and dashes are quads.
     pub(crate) fn quads(&self) -> Vec<Rect> {
         let quad = |item: &Item| match item {

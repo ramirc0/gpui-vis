@@ -203,8 +203,9 @@ impl<'a, S: Positional> Axis<'a, S> {
 
     /// Sets the axis title.
     ///
-    /// The title of a bottom or top axis is centered past the labels. The
-    /// title of a left or right axis sits above the axis, level with the labels.
+    /// The title is centered along the axis, past the labels. On a left or
+    /// right axis it reads upward. It is then a turned label, with the limits
+    /// that [`Label::rotated`] lists.
     ///
     /// # Examples
     ///
@@ -302,16 +303,20 @@ impl<S: Positional> Draw for Axis<'_, S> {
         }
 
         let Some(title) = self.title else { return };
-        let past_labels = label_offset + font_size + LABEL_GAP * 2.0;
-        let above_axis = start.min(end) - font_size - LABEL_GAP;
+        let middle = (start + end) / 2.0;
+        let past_labels = label_offset + LABEL_GAP * 2.0;
         let title = Label::new(title);
         frame.draw(match self.edge {
-            Edge::Bottom => title.at(point((start + end) / 2.0, past_labels)).below(),
-            Edge::Top => title.at(point((start + end) / 2.0, past_labels)).above(),
+            Edge::Bottom => title.at(point(middle, past_labels + font_size)).below(),
+            Edge::Top => title.at(point(middle, past_labels + font_size)).above(),
             Edge::Left => title
-                .at(point(above_axis, label_offset + widest))
-                .right_of(),
-            Edge::Right => title.at(point(above_axis, label_offset + widest)).left_of(),
+                .at(point(middle, past_labels + widest))
+                .above()
+                .rotated(-90.0),
+            Edge::Right => title
+                .at(point(middle, past_labels + widest))
+                .below()
+                .rotated(-90.0),
         });
     }
 }
@@ -323,7 +328,7 @@ mod tests {
     use kurbo::Rect;
 
     use super::*;
-    use crate::frame::record;
+    use crate::frame::{load_svg_fonts, record};
 
     /// Three ticks, at 0, 100 and 200 along a horizontal axis.
     fn x() -> Linear {
@@ -466,5 +471,31 @@ mod tests {
         let texts = recording.texts();
         assert_eq!(texts[3], ("Distance".into(), 100.0));
         assert_eq!(texts[7], ("Speed".into(), 100.0));
+    }
+
+    #[gpui::test]
+    fn the_title_of_a_vertical_axis_reads_upward_past_the_labels(cx: &mut TestAppContext) {
+        load_svg_fonts(cx);
+        let recording = record(cx, |frame| {
+            frame.draw(left(&y()).ticks(2).title("Height"));
+            frame.draw(right(&y()).ticks(2).title("Depth"));
+        });
+        let [left_title, right_title] = recording.turned_texts()[..] else {
+            panic!("expected two turned titles");
+        };
+        let texts = recording.texts();
+        let label_width = |middle: f64, start: f64| 2.0 * (middle - start).abs();
+        let left_labels = texts[..3]
+            .iter()
+            .map(|(_, middle)| -9.0 - label_width(*middle, -9.0));
+        let right_labels = texts[3..]
+            .iter()
+            .map(|(_, middle)| 209.0 + label_width(*middle, 209.0));
+        assert!(left_title.x1 < left_labels.fold(f64::INFINITY, f64::min));
+        assert!(right_title.x0 > right_labels.fold(f64::NEG_INFINITY, f64::max));
+        for title in [left_title, right_title] {
+            assert!(title.height() > title.width());
+            assert!((title.center().y - 50.0).abs() <= 1.0);
+        }
     }
 }
