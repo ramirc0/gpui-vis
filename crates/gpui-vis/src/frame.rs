@@ -401,25 +401,54 @@ fn built(
     builder.build().ok()
 }
 
+/// Records what `draw` puts into a frame 200 wide and 100 high, with the pointer at (30, 40).
+#[cfg(test)]
+pub(crate) fn record(
+    cx: &mut gpui::TestAppContext,
+    draw: impl FnOnce(&mut Frame<'_>),
+) -> Recording {
+    cx.add_empty_window().update(|window, cx| {
+        let mut recording = Recording::new(Theme::light(), Some(Point::new(30.0, 40.0)));
+        draw(&mut Frame::new(
+            window,
+            cx,
+            &mut recording,
+            Size::new(200.0, 100.0),
+        ));
+        recording
+    })
+}
+
+#[cfg(test)]
+impl Recording {
+    /// Returns the recorded quads, in chart coordinates. Rules and dashes are quads.
+    pub(crate) fn quads(&self) -> Vec<Rect> {
+        let quad = |item: &Item| match item {
+            Item::Quad { rect, .. } => Some(*rect),
+            _ => None,
+        };
+        self.items.iter().filter_map(quad).collect()
+    }
+
+    /// Returns the recorded labels with the horizontal middle of each, in chart coordinates.
+    pub(crate) fn texts(&self) -> Vec<(String, f64)> {
+        let text = |item: &Item| match item {
+            Item::Text { line, origin } => Some((
+                line.text.to_string(),
+                origin.x + f64::from(line.width()) / 2.0,
+            )),
+            _ => None,
+        };
+        self.items.iter().filter_map(text).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::{TestAppContext, red};
     use kurbo::{Circle, Line};
 
     use super::*;
-
-    fn record(cx: &mut TestAppContext, draw: impl FnOnce(&mut Frame<'_>)) -> Recording {
-        cx.add_empty_window().update(|window, cx| {
-            let mut recording = Recording::new(Theme::light(), Some(Point::new(30.0, 40.0)));
-            draw(&mut Frame::new(
-                window,
-                cx,
-                &mut recording,
-                Size::new(200.0, 100.0),
-            ));
-            recording
-        })
-    }
 
     #[gpui::test]
     fn rectangles_circles_and_rules_become_quads(cx: &mut TestAppContext) {

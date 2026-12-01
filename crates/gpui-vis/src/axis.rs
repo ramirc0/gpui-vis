@@ -1,36 +1,126 @@
 //! Axes: a line along one edge of a frame, with ticks, labels and a title.
 
 use gpui::SharedString;
-use gpui_vis_layout::scale::Positional;
-use kurbo::Line;
+use gpui_vis_layout::scale::{Positional, Tick};
+use kurbo::{Line, Point};
 
 use crate::{Draw, Frame, Label};
 
 const TICK_LENGTH: f64 = 6.0;
+const UNLABELED_TICK_LENGTH: f64 = 4.0;
 const LABEL_GAP: f64 = 3.0;
 
 /// Returns an axis along the bottom edge of the frame it is drawn into.
+///
+/// # Examples
+///
+/// ```no_run
+/// use gpui_vis::{axis, chart, scale};
+///
+/// let element = chart(|frame| {
+///     let x = scale::Linear::new([0.0, 60.0], frame.x_range());
+///     frame.draw(axis::bottom(&x).title("Minutes"));
+/// });
+/// ```
 pub fn bottom<S: Positional>(scale: &S) -> Axis<'_, S> {
     Axis::new(scale, Edge::Bottom)
 }
 
+/// Returns an axis along the top edge of the frame it is drawn into.
+///
+/// # Examples
+///
+/// ```no_run
+/// use gpui_vis::{axis, chart, scale};
+///
+/// let element = chart(|frame| {
+///     let x = scale::Linear::new([0.0, 60.0], frame.x_range());
+///     frame.draw(axis::top(&x));
+/// });
+/// ```
+pub fn top<S: Positional>(scale: &S) -> Axis<'_, S> {
+    Axis::new(scale, Edge::Top)
+}
+
 /// Returns an axis along the left edge of the frame it is drawn into.
+///
+/// # Examples
+///
+/// ```no_run
+/// use gpui_vis::{axis, chart, scale};
+///
+/// let element = chart(|frame| {
+///     let y = scale::Linear::new([0.0, 100.0], frame.y_range());
+///     frame.draw(axis::left(&y).title("Score"));
+/// });
+/// ```
 pub fn left<S: Positional>(scale: &S) -> Axis<'_, S> {
     Axis::new(scale, Edge::Left)
 }
 
-/// An axis for one scale. Create it with [`bottom`] or [`left`], then pass it to [`Frame::draw`].
+/// Returns an axis along the right edge of the frame it is drawn into.
+///
+/// # Examples
+///
+/// ```no_run
+/// use gpui_vis::{axis, chart, scale};
+///
+/// let element = chart(|frame| {
+///     let y = scale::Log::new([1.0, 1e6], frame.y_range());
+///     frame.draw(axis::right(&y));
+/// });
+/// ```
+pub fn right<S: Positional>(scale: &S) -> Axis<'_, S> {
+    Axis::new(scale, Edge::Right)
+}
+
+/// An axis for one scale. Create it with [`bottom`], [`top`], [`left`] or [`right`], then pass it to [`Frame::draw`].
+///
+/// The axis draws outside the frame, so the frame needs a margin on that side.
+///
+/// # Examples
+///
+/// ```no_run
+/// use gpui_vis::{Margin, axis, chart, scale};
+///
+/// let element = chart(|frame| {
+///     let mut plot = frame.inset(Margin { bottom: 40.0, left: 50.0, ..Margin::default() });
+///     let x = scale::Linear::new([0.0, 1.0], plot.x_range());
+///     plot.draw(axis::bottom(&x).ticks(5).format(|share| format!("{:.0}%", share * 100.0)));
+/// });
+/// ```
 pub struct Axis<'a, S: Positional> {
     scale: &'a S,
     edge: Edge,
     ticks: Option<usize>,
+    marks: Option<Vec<Tick<S::Value>>>,
+    format: Option<Box<dyn Fn(&S::Value) -> String + 'a>>,
     title: Option<SharedString>,
+    offset: f64,
 }
 
 #[derive(Clone, Copy)]
 enum Edge {
     Bottom,
+    Top,
     Left,
+    Right,
+}
+
+/// Returns the tick count that keeps labels apart on a horizontal axis over `range`.
+pub(crate) fn horizontal_tick_count(range: (f64, f64)) -> usize {
+    tick_count(range, 80.0)
+}
+
+/// Returns the tick count that keeps labels apart on a vertical axis over `range`.
+pub(crate) fn vertical_tick_count(range: (f64, f64)) -> usize {
+    tick_count(range, 40.0)
+}
+
+fn tick_count(range: (f64, f64), spacing: f64) -> usize {
+    ((range.1 - range.0).abs() / spacing)
+        .round()
+        .clamp(2.0, 10.0) as usize
 }
 
 impl<'a, S: Positional> Axis<'a, S> {
@@ -39,19 +129,106 @@ impl<'a, S: Positional> Axis<'a, S> {
             scale,
             edge,
             ticks: None,
+            marks: None,
+            format: None,
             title: None,
+            offset: 0.0,
         }
     }
 
     /// Asks for about `count` ticks. By default the count follows the axis length.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{axis, chart, scale};
+    ///
+    /// let element = chart(|frame| {
+    ///     let x = scale::Linear::new([0.0, 1.0], frame.x_range());
+    ///     frame.draw(axis::bottom(&x).ticks(4));
+    /// });
+    /// ```
     pub fn ticks(mut self, count: usize) -> Self {
         self.ticks = Some(count);
         self
     }
 
+    /// Draws `marks` instead of the scale's ticks.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{axis, chart, scale};
+    ///
+    /// let element = chart(|frame| {
+    ///     let x = scale::Linear::new([0.0, 24.0], frame.x_range());
+    ///     let shifts = [0.0, 8.0, 16.0, 24.0].map(|hour| scale::Tick {
+    ///         value: hour,
+    ///         position: x.at(hour),
+    ///         label: format!("{hour}:00"),
+    ///     });
+    ///     frame.draw(axis::bottom(&x).marks(shifts.into()));
+    /// });
+    /// ```
+    pub fn marks(mut self, marks: Vec<Tick<S::Value>>) -> Self {
+        self.marks = Some(marks);
+        self
+    }
+
+    /// Labels each tick with `format` instead of the scale's own label.
+    ///
+    /// A tick whose label is empty keeps a shorter mark.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{axis, chart, format::Format, scale};
+    ///
+    /// let dollars: Format = "$,.0f".parse().expect("a valid specifier");
+    /// let element = chart(move |frame| {
+    ///     let y = scale::Linear::new([0.0, 5000.0], frame.y_range());
+    ///     frame.draw(axis::left(&y).format(|price| dollars.text(*price)));
+    /// });
+    /// ```
+    pub fn format(mut self, format: impl Fn(&S::Value) -> String + 'a) -> Self {
+        self.format = Some(Box::new(format));
+        self
+    }
+
     /// Sets the axis title.
+    ///
+    /// The title of a bottom or top axis is centered past the labels. The
+    /// title of a left or right axis sits above the axis, level with the labels.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{axis, chart, scale};
+    ///
+    /// let element = chart(|frame| {
+    ///     let y = scale::Linear::new([0.0, 40.0], frame.y_range());
+    ///     frame.draw(axis::left(&y).title("Temperature (°C)"));
+    /// });
+    /// ```
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = Some(title.into());
+        self
+    }
+
+    /// Moves the axis `distance` pixels away from the frame's edge.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{axis, chart, scale};
+    ///
+    /// let element = chart(|frame| {
+    ///     let y = scale::Linear::new([0.0, 40.0], frame.y_range());
+    ///     frame.draw(axis::left(&y).offset(8.0));
+    /// });
+    /// ```
+    pub fn offset(mut self, distance: f64) -> Self {
+        self.offset = distance;
         self
     }
 }
@@ -60,48 +237,209 @@ impl<S: Positional> Draw for Axis<'_, S> {
     fn draw(self, frame: &mut Frame<'_>) {
         let (start, end) = self.scale.range();
         let (color, font_size) = (frame.theme().axis, frame.theme().font_size);
-        let spacing = match self.edge {
-            Edge::Bottom => 80.0,
-            Edge::Left => 40.0,
+        let horizontal = matches!(self.edge, Edge::Bottom | Edge::Top);
+        // `across` runs away from the frame: down, up, left or right of the axis line.
+        let (line, outward) = match self.edge {
+            Edge::Bottom => (frame.height() + self.offset, 1.0),
+            Edge::Top => (-self.offset, -1.0),
+            Edge::Left => (-self.offset, -1.0),
+            Edge::Right => (frame.width() + self.offset, 1.0),
         };
-        let count = self
-            .ticks
-            .unwrap_or_else(|| ((end - start).abs() / spacing).round().clamp(2.0, 10.0) as usize);
-        let ticks = self.scale.ticks(count);
+        let point = |along: f64, across: f64| {
+            if horizontal {
+                Point::new(along, line + outward * across)
+            } else {
+                Point::new(line + outward * across, along)
+            }
+        };
+        let marks = self.marks.unwrap_or_else(|| {
+            let count = self.ticks.unwrap_or_else(|| {
+                if horizontal {
+                    horizontal_tick_count((start, end))
+                } else {
+                    vertical_tick_count((start, end))
+                }
+            });
+            self.scale.ticks(count)
+        });
         let label_offset = TICK_LENGTH + LABEL_GAP;
-        match self.edge {
-            Edge::Bottom => {
-                let y = frame.height();
-                frame.stroke(Line::new((start, y), (end, y)), color);
-                for tick in ticks {
-                    let x = tick.position;
-                    frame.stroke(Line::new((x, y), (x, y + TICK_LENGTH)), color);
-                    frame.draw(Label::new(tick.label).at((x, y + label_offset)).below());
-                }
-                if let Some(title) = self.title {
-                    let below_labels = y + label_offset + font_size + LABEL_GAP * 2.0;
-                    frame.draw(
-                        Label::new(title)
-                            .at(((start + end) / 2.0, below_labels))
-                            .below(),
-                    );
-                }
+
+        frame.stroke(Line::new(point(start, 0.0), point(end, 0.0)), color);
+        let mut widest = 0.0f64;
+        for mark in marks {
+            let text = match &self.format {
+                Some(format) => format(&mark.value),
+                None => mark.label,
+            };
+            let length = if text.is_empty() {
+                UNLABELED_TICK_LENGTH
+            } else {
+                TICK_LENGTH
+            };
+            let at = mark.position;
+            frame.stroke(Line::new(point(at, 0.0), point(at, length)), color);
+            if text.is_empty() {
+                continue;
             }
-            Edge::Left => {
-                frame.stroke(Line::new((0.0, start), (0.0, end)), color);
-                let mut widest = 0.0f64;
-                for tick in ticks {
-                    let y = tick.position;
-                    let label = SharedString::from(tick.label);
-                    widest = widest.max(frame.measure(&label, font_size));
-                    frame.stroke(Line::new((-TICK_LENGTH, y), (0.0, y)), color);
-                    frame.draw(Label::new(label).at((-label_offset, y)).left_of());
-                }
-                if let Some(title) = self.title {
-                    let above_axis = start.min(end) - font_size - LABEL_GAP;
-                    frame.draw(Label::new(title).at((-label_offset - widest, above_axis)));
-                }
-            }
+            let text = SharedString::from(text);
+            widest = widest.max(frame.measure(&text, font_size));
+            let label = Label::new(text).at(point(at, label_offset));
+            frame.draw(match self.edge {
+                Edge::Bottom => label.below(),
+                Edge::Top => label.above(),
+                Edge::Left => label.left_of(),
+                Edge::Right => label.right_of(),
+            });
         }
+
+        let Some(title) = self.title else { return };
+        let past_labels = label_offset + font_size + LABEL_GAP * 2.0;
+        let above_axis = start.min(end) - font_size - LABEL_GAP;
+        let title = Label::new(title);
+        frame.draw(match self.edge {
+            Edge::Bottom => title.at(point((start + end) / 2.0, past_labels)).below(),
+            Edge::Top => title.at(point((start + end) / 2.0, past_labels)).above(),
+            Edge::Left => title
+                .at(point(above_axis, label_offset + widest))
+                .right_of(),
+            Edge::Right => title.at(point(above_axis, label_offset + widest)).left_of(),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use gpui_vis_layout::scale::{Linear, Log, Tick};
+    use kurbo::Rect;
+
+    use super::*;
+    use crate::frame::record;
+
+    /// Three ticks, at 0, 100 and 200 along a horizontal axis.
+    fn x() -> Linear {
+        Linear::new([0.0, 10.0], (0.0, 200.0))
+    }
+
+    /// Three ticks, at 100, 50 and 0 down a vertical axis.
+    fn y() -> Linear {
+        Linear::new([0.0, 10.0], (100.0, 0.0))
+    }
+
+    fn labels(texts: &[(String, f64)]) -> Vec<&str> {
+        texts.iter().map(|(text, _)| text.as_str()).collect()
+    }
+
+    #[gpui::test]
+    fn a_bottom_axis_hangs_ticks_below_the_frame(cx: &mut TestAppContext) {
+        let recording = record(cx, |frame| frame.draw(bottom(&x()).ticks(2)));
+        assert_eq!(
+            recording.quads(),
+            [
+                Rect::new(0.0, 99.5, 200.0, 100.5),
+                Rect::new(-0.5, 100.0, 0.5, 106.0),
+                Rect::new(99.5, 100.0, 100.5, 106.0),
+                Rect::new(199.5, 100.0, 200.5, 106.0),
+            ]
+        );
+        assert_eq!(
+            recording.texts(),
+            [("0".into(), 0.0), ("5".into(), 100.0), ("10".into(), 200.0)]
+        );
+    }
+
+    #[gpui::test]
+    fn a_top_axis_raises_ticks_above_the_frame(cx: &mut TestAppContext) {
+        let recording = record(cx, |frame| frame.draw(top(&x()).ticks(2)));
+        assert_eq!(
+            recording.quads(),
+            [
+                Rect::new(0.0, -0.5, 200.0, 0.5),
+                Rect::new(-0.5, -6.0, 0.5, 0.0),
+                Rect::new(99.5, -6.0, 100.5, 0.0),
+                Rect::new(199.5, -6.0, 200.5, 0.0),
+            ]
+        );
+        assert_eq!(labels(&recording.texts()), ["0", "5", "10"]);
+    }
+
+    #[gpui::test]
+    fn left_and_right_axes_point_away_from_the_frame(cx: &mut TestAppContext) {
+        let recording = record(cx, |frame| {
+            frame.draw(left(&y()).ticks(2));
+            frame.draw(right(&y()).ticks(2));
+        });
+        let quads = recording.quads();
+        assert_eq!(
+            quads[..2],
+            [
+                Rect::new(-0.5, 0.0, 0.5, 100.0),
+                Rect::new(-6.0, 99.5, 0.0, 100.5)
+            ]
+        );
+        assert_eq!(
+            quads[4..6],
+            [
+                Rect::new(199.5, 0.0, 200.5, 100.0),
+                Rect::new(200.0, 99.5, 206.0, 100.5)
+            ]
+        );
+        let texts = recording.texts();
+        assert!(texts[..3].iter().all(|(_, middle)| *middle < -9.0));
+        assert!(texts[3..].iter().all(|(_, middle)| *middle > 209.0));
+    }
+
+    #[gpui::test]
+    fn offset_moves_the_axis_away_from_the_frame(cx: &mut TestAppContext) {
+        let recording = record(cx, |frame| {
+            frame.draw(bottom(&x()).ticks(2).offset(10.0));
+            frame.draw(left(&y()).ticks(2).offset(10.0));
+        });
+        let quads = recording.quads();
+        assert_eq!(quads[0], Rect::new(0.0, 109.5, 200.0, 110.5));
+        assert_eq!(quads[4], Rect::new(-10.5, 0.0, -9.5, 100.0));
+    }
+
+    #[gpui::test]
+    fn format_replaces_the_labels(cx: &mut TestAppContext) {
+        let recording = record(cx, |frame| {
+            frame.draw(bottom(&x()).ticks(2).format(|value| format!("{value} km")));
+        });
+        assert_eq!(labels(&recording.texts()), ["0 km", "5 km", "10 km"]);
+    }
+
+    #[gpui::test]
+    fn marks_replace_the_ticks(cx: &mut TestAppContext) {
+        let marks = vec![Tick {
+            value: 2.5,
+            position: 50.0,
+            label: "quarter".into(),
+        }];
+        let recording = record(cx, |frame| frame.draw(bottom(&x()).marks(marks)));
+        assert_eq!(
+            recording.quads()[1..],
+            [Rect::new(49.5, 100.0, 50.5, 106.0)]
+        );
+        assert_eq!(recording.texts(), [("quarter".into(), 50.0)]);
+    }
+
+    #[gpui::test]
+    fn a_tick_without_a_label_is_shorter(cx: &mut TestAppContext) {
+        let decade = Log::new([1.0, 10.0], (0.0, 200.0));
+        let recording = record(cx, |frame| frame.draw(bottom(&decade).ticks(2)));
+        let lengths: Vec<f64> = recording.quads()[1..].iter().map(Rect::height).collect();
+        assert_eq!(lengths, [6.0, 6.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 6.0]);
+        assert_eq!(labels(&recording.texts()), ["1", "2", "10"]);
+    }
+
+    #[gpui::test]
+    fn a_title_sits_past_the_labels(cx: &mut TestAppContext) {
+        let recording = record(cx, |frame| {
+            frame.draw(bottom(&x()).ticks(2).title("Distance"));
+            frame.draw(top(&x()).ticks(2).title("Speed"));
+        });
+        let texts = recording.texts();
+        assert_eq!(texts[3], ("Distance".into(), 100.0));
+        assert_eq!(texts[7], ("Speed".into(), 100.0));
     }
 }
