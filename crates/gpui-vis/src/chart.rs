@@ -1,6 +1,10 @@
 //! The chart element.
 
-use std::{cell::Cell, panic::Location, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    panic::Location,
+    rc::Rc,
+};
 
 use gpui::{
     Anchor, AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, Hitbox,
@@ -12,7 +16,7 @@ use kurbo::{Point, Size};
 
 use crate::{
     Frame, Theme,
-    frame::{ClickListener, Recording, Tooltip},
+    frame::{ClickListener, Outlines, Recording, Tooltip},
 };
 
 /// The distance between a tooltip and its point, along each axis.
@@ -72,6 +76,13 @@ impl Styled for Chart {
     }
 }
 
+/// What a chart keeps from one frame to the next.
+#[derive(Clone, Default)]
+struct Kept {
+    pointer: Pointer,
+    outlines: Rc<RefCell<Outlines>>,
+}
+
 /// Pointer state that outlives one frame.
 #[derive(Clone, Default)]
 struct Pointer {
@@ -85,7 +96,7 @@ struct Pointer {
 pub struct Prepainted {
     recording: Recording,
     hitbox: Hitbox,
-    pointer: Pointer,
+    kept: Kept,
     tooltips: Vec<AnyElement>,
 }
 
@@ -128,10 +139,11 @@ impl Element for Chart {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Prepainted> {
-        let pointer = window.with_element_state(id?, |state: Option<Pointer>, _| {
-            let state = state.unwrap_or_default();
-            (state.clone(), state)
+        let kept = window.with_element_state(id?, |kept: Option<Kept>, _| {
+            let kept = kept.unwrap_or_default();
+            (kept.clone(), kept)
         });
+        let pointer = &kept.pointer;
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let position = (pointer.hovered.get() && !pointer.exited.get())
             .then(|| window.mouse_position())
@@ -158,7 +170,7 @@ impl Element for Chart {
         Some(Prepainted {
             recording,
             hitbox,
-            pointer,
+            kept,
             tooltips,
         })
     }
@@ -175,21 +187,23 @@ impl Element for Chart {
     ) {
         let Some(prepainted) = prepainted else { return };
         let recording = &mut prepainted.recording;
+        let pointer = &prepainted.kept.pointer;
+        let outlines = &mut prepainted.kept.outlines.borrow_mut();
         style.paint(bounds, window, cx, |window, cx| {
-            recording.replay(bounds.origin, window, cx);
+            recording.replay(bounds.origin, outlines, window, cx);
         });
         for tooltip in &mut prepainted.tooltips {
             tooltip.paint(window, cx);
         }
         track_hover(
-            &prepainted.pointer,
+            pointer,
             &prepainted.hitbox,
             recording.reads_pointer(),
             window,
         );
         let listeners = recording.click_listeners();
         if !listeners.is_empty() {
-            track_clicks(&prepainted.pointer, &prepainted.hitbox, listeners, window);
+            track_clicks(pointer, &prepainted.hitbox, listeners, window);
         }
     }
 }

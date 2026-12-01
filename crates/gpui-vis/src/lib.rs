@@ -26,6 +26,7 @@ mod frame;
 pub mod grid;
 mod label;
 mod legend;
+mod path_cache;
 mod stroke;
 mod theme;
 

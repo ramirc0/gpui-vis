@@ -11,7 +11,13 @@ use kurbo::{
     Affine, BezPath, ParamCurve, PathEl, Point, Rect, RoundedRectRadii, Shape, Size, Vec2,
 };
 
-use crate::{Stroke, Theme};
+use crate::{
+    Stroke, Theme,
+    path_cache::{Outline, PathCache},
+};
+
+/// The outlines a chart keeps between frames. A path that GPUI cannot build is kept as `None`.
+pub(crate) type Outlines = PathCache<Option<gpui::Path>>;
 
 /// The largest distance, in pixels, between a curved shape and the path that stands in for it.
 const CURVE_TOLERANCE: f64 = 0.1;
@@ -579,9 +585,18 @@ impl Recording {
         std::mem::take(&mut self.click_listeners)
     }
 
-    /// Paints the recording with the chart's top left at `origin`.
-    pub(crate) fn replay(&self, origin: gpui::Point<Pixels>, window: &mut Window, cx: &mut App) {
+    /// Paints the recording with the chart's top left at `origin`, and leaves it empty.
+    ///
+    /// `outlines` holds the last frame's outlines on the way in and this frame's on the way out.
+    pub(crate) fn replay(
+        &mut self,
+        origin: gpui::Point<Pixels>,
+        outlines: &mut Outlines,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let at = |local: Point| point(origin.x + px(local.x as f32), origin.y + px(local.y as f32));
+        let placed = |offset: Vec2| Vec2::new(origin.x.into(), origin.y.into()) + offset;
         let bounds = |rect: &Rect| {
             Bounds::new(
                 at(rect.origin()),
@@ -589,7 +604,7 @@ impl Recording {
             )
         };
         let mut mask = None;
-        for item in &self.items {
+        for item in std::mem::take(&mut self.items) {
             if let Item::Clip(clip) = item {
                 mask = clip.as_ref().map(|clip| ContentMask {
                     bounds: bounds(clip),
@@ -608,18 +623,22 @@ impl Recording {
                         bottom_right: px(radii.bottom_right as f32),
                         bottom_left: px(radii.bottom_left as f32),
                     };
-                    window.paint_quad(gpui::fill(bounds(rect), *background).corner_radii(corners));
+                    window.paint_quad(gpui::fill(bounds(&rect), background).corner_radii(corners));
                 }
                 Item::Fill {
                     path,
                     offset,
                     background,
                 } => {
-                    let builder = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
-                        fill_rule: FillRule::NonZero,
-                    }));
-                    if let Some(path) = built(builder, path, at(offset.to_point())) {
-                        window.paint_path(path, *background);
+                    let outline = outlines.built(path, Outline::Fill, placed(offset), |path| {
+                        let builder =
+                            PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+                                fill_rule: FillRule::NonZero,
+                            }));
+                        built(builder, path, at(offset.to_point()))
+                    });
+                    if let Some(outline) = outline {
+                        window.paint_path(outline, background);
                     }
                 }
                 Item::Stroke {
@@ -627,17 +646,22 @@ impl Recording {
                     offset,
                     stroke,
                 } => {
-                    let mut builder = PathBuilder::stroke(px(stroke.width as f32));
-                    if let Some((dash, gap)) = stroke.dash {
-                        builder = builder.dash_array(&[px(dash as f32), px(gap as f32)]);
-                    }
-                    if let Some(path) = built(builder, path, at(offset.to_point())) {
-                        window.paint_path(path, stroke.paint);
+                    let (width, dash) = (stroke.width, stroke.dash);
+                    let style = Outline::Stroke { width, dash };
+                    let outline = outlines.built(path, style, placed(offset), |path| {
+                        let mut builder = PathBuilder::stroke(px(width as f32));
+                        if let Some((dash, gap)) = dash {
+                            builder = builder.dash_array(&[px(dash as f32), px(gap as f32)]);
+                        }
+                        built(builder, path, at(offset.to_point()))
+                    });
+                    if let Some(outline) = outline {
+                        window.paint_path(outline, stroke.paint);
                     }
                 }
                 Item::Text { line, origin } => {
                     let height = line.ascent + line.descent;
-                    line.paint(at(*origin), height, TextAlign::Left, None, window, cx)
+                    line.paint(at(origin), height, TextAlign::Left, None, window, cx)
                         .ok();
                 }
                 Item::TurnedText { svg, area, color } => {
@@ -645,11 +669,11 @@ impl Recording {
                     let (key, data) = (svg.clone(), Some(svg.as_bytes()));
                     window
                         .paint_svg(
-                            bounds(area),
+                            bounds(&area),
                             key,
                             data,
                             TransformationMatrix::unit(),
-                            *color,
+                            color,
                             cx,
                         )
                         .ok();
@@ -657,6 +681,7 @@ impl Recording {
                 Item::Clip(_) => {}
             });
         }
+        outlines.finish_frame();
     }
 }
 
