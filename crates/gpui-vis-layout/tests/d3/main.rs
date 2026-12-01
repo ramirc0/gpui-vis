@@ -27,6 +27,7 @@ mod scale_symlog;
 mod scale_threshold;
 mod scale_tick_format;
 mod scale_time;
+mod shape_arc;
 mod shape_area;
 mod shape_curve_basis;
 mod shape_curve_bump;
