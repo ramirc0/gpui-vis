@@ -204,17 +204,18 @@ impl<'a> Frame<'a> {
 
     /// Fills `shape`.
     ///
-    /// Shapes with a non-finite coordinate are skipped. Rectangles and circles
-    /// land on whole device pixels.
+    /// Shapes with a non-finite coordinate are skipped. Rectangles land on
+    /// whole device pixels.
+    ///
+    /// Each call adds one item to paint. For thousands of small shapes in one
+    /// color, append them to one path and fill that. Where they overlap, a
+    /// translucent fill then shows once.
     pub fn fill(&mut self, shape: impl Shape, fill: impl Into<Background>) {
         let background = fill.into();
         if let Some(rect) = shape.as_rect() {
             self.quad(rect, RoundedRectRadii::from_single_radius(0.0), background);
         } else if let Some(rounded) = shape.as_rounded_rect() {
             self.quad(rounded.rect(), rounded.radii(), background);
-        } else if let Some(circle) = shape.as_circle() {
-            let radii = RoundedRectRadii::from_single_radius(circle.radius);
-            self.quad(circle.bounding_box(), radii, background);
         } else {
             let path = shape.into_path(CURVE_TOLERANCE);
             if path.is_finite() && !path.is_empty() {
@@ -782,10 +783,9 @@ mod tests {
     use super::*;
 
     #[gpui::test]
-    fn rectangles_circles_and_rules_become_quads(cx: &mut TestAppContext) {
+    fn rectangles_and_rules_become_quads(cx: &mut TestAppContext) {
         let recording = record(cx, |frame| {
             frame.fill(Rect::new(10.0, 20.0, 30.0, 60.0), red());
-            frame.fill(Circle::new((50.0, 50.0), 4.0), red());
             frame.stroke(Line::new((0.0, 10.0), (200.0, 10.0)), red());
             frame.stroke(
                 Line::new((10.0, 0.0), (10.0, 100.0)),
@@ -804,7 +804,6 @@ mod tests {
             rects,
             [
                 Rect::new(10.0, 20.0, 30.0, 60.0),
-                Rect::new(46.0, 46.0, 54.0, 54.0),
                 Rect::new(0.0, 9.5, 200.0, 10.5),
                 Rect::new(8.5, 0.0, 11.5, 100.0),
             ]
@@ -862,9 +861,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn slanted_lines_and_paths_stay_paths(cx: &mut TestAppContext) {
+    fn slanted_lines_circles_and_paths_stay_paths(cx: &mut TestAppContext) {
         let recording = record(cx, |frame| {
             frame.stroke(Line::new((0.0, 0.0), (10.0, 10.0)), red());
+            frame.fill(Circle::new((50.0, 50.0), 4.0), red());
             let mut triangle = BezPath::new();
             triangle.move_to((0.0, 0.0));
             triangle.line_to((10.0, 0.0));
@@ -874,7 +874,7 @@ mod tests {
         });
         assert!(matches!(
             recording.items[..],
-            [Item::Stroke { .. }, Item::Fill { .. }]
+            [Item::Stroke { .. }, Item::Fill { .. }, Item::Fill { .. }]
         ));
     }
 
