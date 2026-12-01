@@ -2,8 +2,10 @@
 
 use std::f64::consts::TAU;
 
-use gpui::{AnyView, App, AppContext, Context, IntoElement, Render, Window};
-use gpui_vis::{Circle, Curve, Label, Line, Stroke, chart, scale, shape};
+use gpui::{
+    AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div,
+};
+use gpui_vis::{Circle, Curve, Label, Legend, Line, Stroke, Swatch, Theme, chart, scale, shape};
 
 use crate::data::{TRAITS, shoe_scores};
 
@@ -16,7 +18,11 @@ pub fn open(cx: &mut App) -> AnyView {
 
 impl Render for RadarExample {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        chart(|frame| {
+        let names = shoe_scores().map(|shoe| shoe.name);
+        let legend = Legend::new(names.into_iter().zip(Theme::default().palette))
+            .swatch(Swatch::Circle)
+            .vertical();
+        let radar = chart(|frame| {
             let center = frame.center().to_vec2();
             let outer = (frame.width().min(frame.height()) / 2.0 - 40.0).max(0.0);
             let radius = scale::Linear::new([0.0, 10.0], (0.0, outer));
@@ -46,9 +52,7 @@ impl Render for RadarExample {
             }
 
             let shoes = shoe_scores();
-            for (index, (shoe, color)) in
-                shoes.iter().zip(frame.theme().palette.clone()).enumerate()
-            {
+            for (shoe, color) in shoes.iter().zip(frame.theme().palette.clone()) {
                 let corners = spokes.clone().map(|spoke| at(spoke, shoe.scores[spoke]));
                 let outline = shape::line(corners.clone(), Curve::LinearClosed);
                 frame.fill(&outline, color.opacity(0.15));
@@ -56,14 +60,16 @@ impl Render for RadarExample {
                 for corner in corners {
                     frame.fill(Circle::new(corner, 3.0), color);
                 }
-                let row = 24.0 + index as f64 * 20.0;
-                frame.fill(Circle::new((24.0, row), 5.0), color);
-                frame.draw(Label::new(shoe.name).at((36.0, row)));
             }
             for tick in radius.ticks(5).into_iter().skip(1) {
                 let label = Label::new(tick.label).size(10.0);
                 frame.draw(label.at(at(0, tick.value) + (6.0, 0.0)));
             }
-        })
+        });
+        div()
+            .relative()
+            .size_full()
+            .child(radar)
+            .child(div().absolute().top_4().left_4().child(legend))
     }
 }

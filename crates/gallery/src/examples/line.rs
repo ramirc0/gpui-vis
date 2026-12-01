@@ -1,9 +1,9 @@
-//! A line over a filled area, with a grid and a crosshair that follows the pointer.
+//! A line over a filled area, with a grid, and a crosshair and tooltip that follow the pointer.
 
 use std::rc::Rc;
 
 use gpui::{AnyView, App, AppContext, Context, IntoElement, Render, Window};
-use gpui_vis::{Circle, Curve, Label, Line, Margin, Stroke, axis, chart, grid, scale, shape};
+use gpui_vis::{Circle, Curve, Line, Margin, Stroke, axis, chart, grid, nearest, scale, shape};
 
 use crate::data::{Stock, apple_stock};
 
@@ -51,18 +51,16 @@ impl Render for LineExample {
             plot.draw(axis::bottom(&x));
             plot.draw(axis::left(&y).title("Close (USD)"));
 
-            if let Some(pointer) = plot.pointer() {
-                let after = stock.partition_point(|day| day.date < x.invert(pointer.x));
-                let day = &stock[after.min(stock.len() - 1)];
+            let hovered = plot
+                .pointer()
+                .and_then(|pointer| nearest(&stock, |day| x.at(day.date), pointer.x));
+            if let Some(index) = hovered {
+                let day = &stock[index];
                 let (px, py) = (x.at(day.date), y.at(day.close));
                 plot.stroke(Line::new((px, 0.0), (px, plot.height())), plot.theme().axis);
                 plot.fill(Circle::new((px, py), 4.0), blue);
                 let date = day.date.strftime("%b %-d, %Y").to_string();
-                plot.draw(
-                    Label::new(format!("{date}  ${:.2}", day.close))
-                        .at((px, -10.0))
-                        .above(),
-                );
+                plot.tooltip((px, py), format!("{date}  ${:.2}", day.close));
             }
         })
     }
