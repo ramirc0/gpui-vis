@@ -4,7 +4,7 @@ gpui-vis ports algorithms and tests from the projects below.
 
 ## d3
 
-Ported modules: d3-array, d3-scale, d3-shape.
+Ported modules: d3-array, d3-scale, d3-shape. The default palette is `schemeObservable10` from d3-scale-chromatic.
 
 ```
 Copyright 2010-2026 Mike Bostock
