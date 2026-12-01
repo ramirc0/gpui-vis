@@ -24,7 +24,7 @@ THIS SOFTWARE.
 
 ## visx
 
-The API follows visx. The gallery's stock dataset comes from `@visx/mock-data`.
+The API follows visx. The gallery's stock, city temperature, browser usage and letter frequency datasets come from `@visx/mock-data`.
 
 ```
 MIT License

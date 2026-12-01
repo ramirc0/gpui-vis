@@ -1,0 +1,61 @@
+//! A scatter plot. The dot nearest the pointer grows and shows its values in a tooltip.
+
+use std::rc::Rc;
+
+use gpui::{AnyView, App, AppContext, Context, IntoElement, Render, Window};
+use gpui_vis::{Circle, Margin, axis, chart, grid, nearest_point, scale};
+
+use crate::data::clustered_points;
+
+const MARGIN: Margin = Margin {
+    top: 24.0,
+    right: 24.0,
+    bottom: 40.0,
+    left: 48.0,
+};
+
+struct DotsExample {
+    points: Rc<[(f64, f64)]>,
+}
+
+/// Opens the page.
+pub fn open(cx: &mut App) -> AnyView {
+    cx.new(|_| DotsExample {
+        points: clustered_points(300),
+    })
+    .into()
+}
+
+impl Render for DotsExample {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let points = self.points.clone();
+        chart(move |frame| {
+            let mut plot = frame.inset(MARGIN);
+            let x = scale::Linear::new(points.iter().map(|point| point.0), plot.x_range()).nice();
+            let y = scale::Linear::new(points.iter().map(|point| point.1), plot.y_range()).nice();
+            let dots: Vec<_> = points
+                .iter()
+                .map(|point| (x.at(point.0), y.at(point.1)))
+                .collect();
+            let hovered = plot
+                .pointer()
+                .and_then(|pointer| nearest_point(&dots, pointer, 40.0));
+            let (blue, orange) = (plot.theme().palette[0], plot.theme().palette[2]);
+
+            plot.draw(grid::rows(&y));
+            plot.draw(grid::columns(&x));
+            plot.draw(axis::bottom(&x));
+            plot.draw(axis::left(&y));
+            for (index, &dot) in dots.iter().enumerate() {
+                if hovered != Some(index) {
+                    plot.fill(Circle::new(dot, 3.0), blue.opacity(0.6));
+                }
+            }
+            if let Some(index) = hovered {
+                plot.fill(Circle::new(dots[index], 6.0), orange);
+                let (x, y) = points[index];
+                plot.tooltip(dots[index], format!("x {x:.2}  y {y:.2}"));
+            }
+        })
+    }
+}

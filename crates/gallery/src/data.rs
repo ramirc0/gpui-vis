@@ -21,11 +21,177 @@ pub fn apple_stock() -> Rc<[Stock]> {
         .skip(1)
         .filter_map(|line| {
             let (date, close) = line.split_once(',')?;
-            let midnight = date.parse::<Date>().ok()?.at(0, 0, 0, 0);
             Some(Stock {
-                date: TimeZone::UTC.to_timestamp(midnight).ok()?,
+                date: utc_midnight(date)?,
                 close: close.parse().ok()?,
             })
+        })
+        .collect()
+}
+
+fn utc_midnight(date: &str) -> Option<Timestamp> {
+    let midnight = date.parse::<Date>().ok()?.at(0, 0, 0, 0);
+    TimeZone::UTC.to_timestamp(midnight).ok()
+}
+
+/// Parses the numbers after the date column of a CSV line.
+fn numbers<const N: usize>(columns: &str) -> Option<[f64; N]> {
+    let mut numbers = [0.0; N];
+    let mut fields = columns.split(',');
+    for number in &mut numbers {
+        *number = fields.next()?.parse().ok()?;
+    }
+    Some(numbers)
+}
+
+/// The cities in [`CityDay::temperatures`], in order.
+pub const CITIES: [&str; 3] = ["New York", "San Francisco", "Austin"];
+
+/// One day of temperatures in three cities.
+pub struct CityDay {
+    /// The day.
+    pub date: Date,
+    /// The temperature in each of [`CITIES`], in degrees Fahrenheit.
+    pub temperatures: [f64; 3],
+}
+
+/// Returns a year of daily temperatures from October 2011, oldest first.
+///
+/// The data comes from `@visx/mock-data`.
+pub fn city_temperatures() -> Rc<[CityDay]> {
+    include_str!("data/city_temperature.csv")
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let (date, temperatures) = line.split_once(',')?;
+            Some(CityDay {
+                date: date.parse().ok()?,
+                temperatures: numbers(temperatures)?,
+            })
+        })
+        .collect()
+}
+
+/// The browsers in [`BrowserDay::shares`], in order.
+pub const BROWSERS: [&str; 8] = [
+    "Chrome",
+    "Internet Explorer",
+    "Firefox",
+    "Safari",
+    "Edge",
+    "Opera",
+    "Mozilla",
+    "Other",
+];
+
+/// One day of browser market shares.
+pub struct BrowserDay {
+    /// The start of the day in UTC.
+    pub date: Timestamp,
+    /// The share of each of [`BROWSERS`], in percent.
+    pub shares: [f64; 8],
+}
+
+/// Returns a year of daily browser shares from June 2015, oldest first.
+///
+/// The data comes from `@visx/mock-data`.
+pub fn browser_usage() -> Rc<[BrowserDay]> {
+    include_str!("data/browser_usage.csv")
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let (date, shares) = line.split_once(',')?;
+            Some(BrowserDay {
+                date: utc_midnight(date)?,
+                shares: numbers(shares)?,
+            })
+        })
+        .collect()
+}
+
+/// How often each letter occurs in English text, as a share of all letters.
+///
+/// The data comes from `@visx/mock-data`.
+pub const LETTER_FREQUENCIES: [(&str, f64); 26] = [
+    ("A", 0.08167),
+    ("B", 0.01492),
+    ("C", 0.02782),
+    ("D", 0.04253),
+    ("E", 0.12702),
+    ("F", 0.02288),
+    ("G", 0.02015),
+    ("H", 0.06094),
+    ("I", 0.06966),
+    ("J", 0.00153),
+    ("K", 0.00772),
+    ("L", 0.04025),
+    ("M", 0.02406),
+    ("N", 0.06749),
+    ("O", 0.07507),
+    ("P", 0.01929),
+    ("Q", 0.00095),
+    ("R", 0.05987),
+    ("S", 0.06327),
+    ("T", 0.09056),
+    ("U", 0.02758),
+    ("V", 0.00978),
+    ("W", 0.0236),
+    ("X", 0.0015),
+    ("Y", 0.01974),
+    ("Z", 0.00074),
+];
+
+/// A repeatable source of numbers that look random, so every screenshot shows the same chart.
+struct Sequence(u64);
+
+impl Sequence {
+    /// Returns the next number, from 0 up to but not including 1.
+    fn next(&mut self) -> f64 {
+        // Knuth's MMIX linear congruential generator.
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+/// Returns `count` invented rows of `layers` positive numbers that rise and fall smoothly.
+///
+/// This is Lee Byron's test data generator, which d3's streamgraph examples use.
+pub fn bumps(layers: usize, count: usize) -> Vec<Vec<f64>> {
+    let mut sequence = Sequence(7);
+    let mut rows = vec![vec![0.0; layers]; count];
+    for layer in 0..layers {
+        for _ in 0..5 {
+            let height = 1.0 / (0.1 + sequence.next());
+            let middle = 2.0 * sequence.next() - 0.5;
+            let narrowness = 10.0 / (0.1 + sequence.next());
+            for (index, row) in rows.iter_mut().enumerate() {
+                let distance = (index as f64 / count as f64 - middle) * narrowness;
+                row[layer] += height * (-distance * distance).exp();
+            }
+        }
+    }
+    rows
+}
+
+/// Returns `count` invented points in two loose clusters.
+pub fn clustered_points(count: usize) -> Rc<[(f64, f64)]> {
+    let mut sequence = Sequence(42);
+    let mut normal = move || {
+        // The Box-Muller transform.
+        let radius = (-2.0 * (1.0 - sequence.next()).ln()).sqrt();
+        radius * (std::f64::consts::TAU * sequence.next()).cos()
+    };
+    (0..count)
+        .map(|index| {
+            let (x, y) = (normal(), normal());
+            if index % 3 == 0 {
+                (6.0 + 1.2 * x, 3.0 + 0.8 * y)
+            } else {
+                (2.5 + x, 5.5 + 0.6 * x + 0.9 * y)
+            }
         })
         .collect()
 }

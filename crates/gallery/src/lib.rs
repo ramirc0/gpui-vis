@@ -52,6 +52,41 @@ pub fn examples() -> Vec<Example> {
             hover: None,
         },
         Example {
+            name: "bars",
+            open: examples::bars::open,
+            hover: Some((300.0, 300.0)),
+        },
+        Example {
+            name: "grouped",
+            open: examples::grouped::open,
+            hover: None,
+        },
+        Example {
+            name: "stacked",
+            open: examples::stacked::open,
+            hover: None,
+        },
+        Example {
+            name: "stacked-areas",
+            open: examples::stacked_areas::open,
+            hover: Some((700.0, 250.0)),
+        },
+        Example {
+            name: "streamgraph",
+            open: examples::streamgraph::open,
+            hover: None,
+        },
+        Example {
+            name: "dots",
+            open: examples::dots::open,
+            hover: Some((560.0, 300.0)),
+        },
+        Example {
+            name: "legend",
+            open: examples::legend::open,
+            hover: None,
+        },
+        Example {
             name: "axes",
             open: examples::axes::open,
             hover: None,
