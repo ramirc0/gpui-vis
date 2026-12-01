@@ -11,6 +11,7 @@ mod pie;
 mod polar;
 mod sector;
 mod stack;
+mod symbol;
 
 pub use area::{area, area_between};
 pub use curve::Curve;
@@ -19,3 +20,4 @@ pub use pie::{Pie, Slice};
 pub use polar::polar;
 pub use sector::Sector;
 pub use stack::{Stack, StackOffset, StackOrder};
+pub use symbol::Symbol;
