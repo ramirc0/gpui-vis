@@ -25,3 +25,12 @@ pub fn assert_path(actual: &BezPath, expected: &str) {
         actual.to_svg()
     );
 }
+
+/// Asserts that `actual` is within 1e-6 of `expected`, as d3's `assertInDelta`.
+#[track_caller]
+pub fn assert_close(actual: f64, expected: f64) {
+    assert!(
+        (actual - expected).abs() < 1e-6,
+        "{actual} should be within 1e-6 of {expected}"
+    );
+}

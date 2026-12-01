@@ -1,10 +1,20 @@
 //! Scales map data values to positions, and positions back to values.
 
+mod continuous;
 mod linear;
+mod log;
+mod pow;
+mod radial;
+mod symlog;
 mod tick_format;
 mod ticks;
 
+pub use continuous::Transformed;
 pub use linear::Linear;
+pub use log::Log;
+pub use pow::Pow;
+pub use radial::Radial;
+pub use symlog::Symlog;
 pub use tick_format::tick_format;
 pub use ticks::{nice, tick_increment, tick_step, ticks};
 

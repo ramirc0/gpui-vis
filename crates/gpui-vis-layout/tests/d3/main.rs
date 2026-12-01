@@ -1,5 +1,10 @@
 //! Tests ported from d3. Each module names its upstream file and tag.
 
+#![allow(
+    clippy::approx_constant,
+    reason = "d3's expected values are copied as written"
+)]
+
 mod support;
 
 mod array_nice;
@@ -10,5 +15,9 @@ mod format_format;
 mod format_precision;
 mod format_types;
 mod scale_linear;
+mod scale_log;
+mod scale_pow;
+mod scale_radial;
+mod scale_symlog;
 mod scale_tick_format;
 mod shape_line;

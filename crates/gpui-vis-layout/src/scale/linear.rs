@@ -1,12 +1,10 @@
-//! The linear scale, after d3-scale's `continuous.js` and `linear.js`.
+//! The linear scale.
 
-use super::{Continuous, Positional, Tick, tick_format, tick_increment, ticks};
-use crate::{
-    format::{Notation, Specifier},
-    javascript,
-};
+use super::continuous::{Transform, Transformed};
 
 /// Maps a numeric domain to positions with a straight line.
+///
+/// # Examples
 ///
 /// ```
 /// use gpui_vis_layout::scale::Linear;
@@ -16,198 +14,13 @@ use crate::{
 /// assert_eq!(y.at(45.0), 150.0);
 /// assert_eq!(y.invert(150.0), 45.0);
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Linear {
-    domain: (f64, f64),
-    range: (f64, f64),
-    clamped: bool,
-    rounded: bool,
-}
+pub type Linear = Transformed<Identity>;
 
-impl Linear {
-    /// Creates a scale from the extent of `values` to `range`.
-    ///
-    /// The smallest value maps to `range.0` and the largest to `range.1`.
-    /// Non-finite values are ignored. Without any finite value the domain is `(0, 1)`.
-    pub fn new(values: impl IntoIterator<Item = f64>, range: (f64, f64)) -> Self {
-        let mut extent: Option<(f64, f64)> = None;
-        for value in values.into_iter().filter(|value| value.is_finite()) {
-            extent = Some(match extent {
-                Some((low, high)) => (low.min(value), high.max(value)),
-                None => (value, value),
-            });
-        }
-        Self {
-            domain: extent.unwrap_or((0.0, 1.0)),
-            range,
-            clamped: false,
-            rounded: false,
-        }
-    }
+/// The transform of a [`Linear`] scale, which changes nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Identity;
 
-    /// Widens the domain to contain `value`. A non-finite value is ignored.
-    ///
-    /// `including(0.0)` anchors bars and areas at zero.
-    pub fn including(mut self, value: f64) -> Self {
-        if value.is_finite() {
-            self.domain = (self.domain.0.min(value), self.domain.1.max(value));
-        }
-        self
-    }
-
-    /// Widens the domain to round values, for about ten ticks.
-    pub fn nice(self) -> Self {
-        self.nice_for(10)
-    }
-
-    /// Widens the domain to round values, for about `count` ticks.
-    ///
-    /// The first and last of [`Linear::ticks`] for the same count then sit on the domain's ends.
-    pub fn nice_for(mut self, count: usize) -> Self {
-        let (mut start, mut stop) = self.domain;
-        let mut previous = None;
-        for _ in 0..10 {
-            let step = tick_increment(start, stop, count as f64);
-            if Some(step) == previous {
-                self.domain = (start, stop);
-                return self;
-            } else if step > 0.0 {
-                start = (start / step).floor() * step;
-                stop = (stop / step).ceil() * step;
-            } else if step < 0.0 {
-                start = (start * step).ceil() / step;
-                stop = (stop * step).floor() / step;
-            } else {
-                break;
-            }
-            previous = Some(step);
-        }
-        self
-    }
-
-    /// Confines [`Linear::at`] to the range and [`Linear::invert`] to the domain.
-    pub fn clamped(mut self) -> Self {
-        self.clamped = true;
-        self
-    }
-
-    /// Rounds positions to whole numbers.
-    pub fn rounded(mut self) -> Self {
-        self.rounded = true;
-        self
-    }
-
-    /// Returns the smallest and largest domain values.
-    pub fn domain(&self) -> (f64, f64) {
-        self.domain
-    }
-
-    /// Returns the positions of the smallest and largest domain values.
-    pub fn range(&self) -> (f64, f64) {
-        self.range
-    }
-
-    /// Returns the position of `value`.
-    ///
-    /// NaN gives NaN. A domain of zero width maps every value to the middle of the range.
-    pub fn at(&self, value: f64) -> f64 {
-        let value = if self.clamped {
-            self.clamp(value)
-        } else {
-            value
-        };
-        let position = interpolate(self.range, normalize(self.domain, value));
-        if self.rounded {
-            javascript::round(position)
-        } else {
-            position
-        }
-    }
-
-    /// Returns the value at `position`.
-    ///
-    /// A range of zero width maps every position to the middle of the domain.
-    pub fn invert(&self, position: f64) -> f64 {
-        let (domain, range) = if self.range.1 < self.range.0 {
-            ((self.domain.1, self.domain.0), (self.range.1, self.range.0))
-        } else {
-            (self.domain, self.range)
-        };
-        let value = interpolate(domain, normalize(range, position));
-        if self.clamped {
-            self.clamp(value)
-        } else {
-            value
-        }
-    }
-
-    /// Returns about `count` round values across the domain, with positions and labels.
-    ///
-    /// Labels carry enough decimals to tell adjacent ticks apart.
-    pub fn ticks(&self, count: usize) -> Vec<Tick<f64>> {
-        let (start, stop) = self.domain;
-        let format = tick_format(
-            start,
-            stop,
-            count as f64,
-            Specifier {
-                comma: true,
-                notation: Notation::Fixed,
-                ..Specifier::default()
-            },
-        );
-        ticks(start, stop, count as f64)
-            .into_iter()
-            .map(|value| Tick {
-                value,
-                position: self.at(value),
-                label: format.text(value),
-            })
-            .collect()
-    }
-
-    fn clamp(&self, value: f64) -> f64 {
-        value.clamp(self.domain.0, self.domain.1)
-    }
-}
-
-impl Positional for Linear {
-    type Value = f64;
-
-    fn range(&self) -> (f64, f64) {
-        self.range
-    }
-
-    fn ticks(&self, count: usize) -> Vec<Tick<f64>> {
-        Linear::ticks(self, count)
-    }
-}
-
-impl Continuous for Linear {
-    fn at(&self, value: &f64) -> f64 {
-        Linear::at(self, *value)
-    }
-
-    fn invert(&self, position: f64) -> f64 {
-        Linear::invert(self, position)
-    }
-}
-
-/// Returns where `value` sits within `span`, as a fraction. A span of zero width gives one half.
-fn normalize(span: (f64, f64), value: f64) -> f64 {
-    let width = span.1 - span.0;
-    if width.is_nan() {
-        f64::NAN
-    } else if width == 0.0 {
-        0.5
-    } else {
-        (value - span.0) / width
-    }
-}
-
-fn interpolate(span: (f64, f64), fraction: f64) -> f64 {
-    span.0 * (1.0 - fraction) + span.1 * fraction
-}
+impl Transform for Identity {}
 
 #[cfg(test)]
 mod tests {
