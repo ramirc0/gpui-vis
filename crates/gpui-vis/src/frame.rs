@@ -3,15 +3,29 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    App, Background, Bounds, ContentMask, Corners, FillOptions, FillRule, Hsla, PathBuilder,
-    PathStyle, Pixels, ShapedLine, SharedString, TextAlign, TextRun, Window, point, px, size,
+    App, AppContext as _, Background, Bounds, ContentMask, Corners, FillOptions, FillRule,
+    FontStyle, Global, Hsla, PathBuilder, PathStyle, Pixels, ShapedLine, SharedString, SvgTextFont,
+    TextAlign, TextRun, TransformationMatrix, Window, point, px, size,
 };
-use kurbo::{BezPath, ParamCurve, PathEl, Point, Rect, RoundedRectRadii, Shape, Size, Vec2};
+use kurbo::{
+    Affine, BezPath, ParamCurve, PathEl, Point, Rect, RoundedRectRadii, Shape, Size, Vec2,
+};
 
 use crate::{Stroke, Theme};
 
 /// The largest distance, in pixels, between a curved shape and the path that stands in for it.
 const CURVE_TOLERANCE: f64 = 0.1;
+
+/// Whether GPUI's SVG renderer has loaded the system fonts.
+///
+/// The renderer loads them on its first `<text>`, which can take seconds. The
+/// first turned label starts that on a background thread. No turned label is
+/// drawn until it ends.
+struct SvgFonts {
+    loaded: bool,
+}
+
+impl Global for SvgFonts {}
 
 /// Space kept free around a plot area, for axes and titles.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -246,29 +260,120 @@ impl<'a> Frame<'a> {
         f64::from(self.shape(text.clone(), font_size, Hsla::default()).width())
     }
 
-    /// Draws `text` so that `origin(width, ascent, cap height)` is the top left of its ascent box.
+    /// Draws `text`, turned clockwise by `degrees` about `at`.
+    ///
+    /// Before the turn, `offset(width, ascent, cap height)` leads from `at` to the
+    /// top left of the text's ascent box.
     pub(crate) fn text(
         &mut self,
         text: SharedString,
         font_size: f64,
         color: Hsla,
-        origin: impl FnOnce(f64, f64, f64) -> Point,
+        at: Point,
+        degrees: f64,
+        offset: impl FnOnce(f64, f64, f64) -> Vec2,
     ) {
         let line = self.shape(text, font_size, color);
         let font = self.window.text_style().font();
         let text_system = self.window.text_system();
-        let cap_height = text_system.cap_height(text_system.resolve_font(&font), line.font_size);
-        let origin = origin(
-            f64::from(line.width()),
-            f64::from(line.ascent),
-            f64::from(cap_height),
-        );
-        if origin.is_finite() {
-            self.record(Item::Text {
-                line: Box::new(line),
-                origin: origin + self.offset,
-            });
+        let cap_height =
+            f64::from(text_system.cap_height(text_system.resolve_font(&font), line.font_size));
+        let (ascent, descent) = (f64::from(line.ascent), f64::from(line.descent).abs());
+        if degrees % 360.0 == 0.0 {
+            let origin = at + offset(f64::from(line.width()), ascent, cap_height);
+            if origin.is_finite() {
+                self.record(Item::Text {
+                    line: Box::new(line),
+                    origin: origin + self.offset,
+                });
+            }
+            return;
         }
+        if !self.svg_fonts_loaded() {
+            return;
+        }
+
+        let family = format!("{}, sans-serif", font.family);
+        let weight = font.weight.0.to_string();
+        let style = match font.style {
+            FontStyle::Normal => "normal",
+            FontStyle::Italic => "italic",
+            FontStyle::Oblique => "oblique",
+        };
+        let svg_font = SvgTextFont {
+            family: &family,
+            size: font_size as f32,
+            weight: &weight,
+            style,
+        };
+        let renderer = self.cx.svg_renderer();
+        let Ok(width) = renderer.measure_text_width(&line.text, &svg_font) else {
+            return;
+        };
+        let width = f64::from(width);
+        let origin = offset(width, ascent, cap_height).to_point();
+        let upright = Rect::from_origin_size(origin, (width, ascent + descent));
+        // The SVG is laid out around `at`, so a label that moves keeps its cached image.
+        let extent = Affine::rotate(degrees.to_radians())
+            .transform_rect_bbox(upright)
+            .inflate(1.0, 1.0)
+            .expand();
+        let area = extent + at.to_vec2() + self.offset;
+        if !area.is_finite() {
+            return;
+        }
+        let svg = format!(
+            concat!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}">"#,
+                r#"<text transform="translate({} {}) rotate({})" x="{}" y="{}" xml:space="preserve" "#,
+                r#"font-family="{}" font-size="{}" font-weight="{}" font-style="{}">{}</text></svg>"#
+            ),
+            extent.width(),
+            extent.height(),
+            -extent.x0,
+            -extent.y0,
+            degrees,
+            origin.x,
+            origin.y + ascent,
+            xml_escaped(&family),
+            font_size,
+            weight,
+            style,
+            xml_escaped(&line.text),
+        );
+        self.record(Item::TurnedText {
+            svg: svg.into(),
+            area,
+            color,
+        });
+    }
+
+    /// Reports whether the SVG renderer can draw text without stalling. The first call starts the load.
+    fn svg_fonts_loaded(&mut self) -> bool {
+        if let Some(fonts) = self.cx.try_global::<SvgFonts>() {
+            return fonts.loaded;
+        }
+        self.cx.set_global(SvgFonts { loaded: false });
+        let renderer = self.cx.svg_renderer();
+        let load = self.cx.background_spawn(async move {
+            let any = SvgTextFont {
+                family: "sans-serif",
+                size: 12.0,
+                weight: "400",
+                style: "normal",
+            };
+            renderer.measure_text_width("x", &any).ok();
+        });
+        self.cx
+            .spawn(async move |cx| {
+                load.await;
+                cx.update(|cx| {
+                    cx.set_global(SvgFonts { loaded: true });
+                    cx.refresh_windows();
+                });
+            })
+            .detach();
+        false
     }
 
     fn shape(&mut self, text: SharedString, font_size: f64, color: Hsla) -> ShapedLine {
@@ -347,6 +452,12 @@ enum Item {
     Text {
         line: Box<ShapedLine>,
         origin: Point,
+    },
+    /// Text at an angle, as an SVG document. GPUI draws glyphs upright only.
+    TurnedText {
+        svg: SharedString,
+        area: Rect,
+        color: Hsla,
     },
     /// Cuts the items after it to a rectangle, or lifts the cut.
     Clip(Option<Rect>),
@@ -433,6 +544,20 @@ impl Recording {
                     line.paint(at(*origin), height, TextAlign::Left, None, window, cx)
                         .ok();
                 }
+                Item::TurnedText { svg, area, color } => {
+                    // The whole document is the cache key, so two labels never share an image.
+                    let (key, data) = (svg.clone(), Some(svg.as_bytes()));
+                    window
+                        .paint_svg(
+                            bounds(area),
+                            key,
+                            data,
+                            TransformationMatrix::unit(),
+                            *color,
+                            cx,
+                        )
+                        .ok();
+                }
                 Item::Clip(_) => {}
             });
         }
@@ -461,6 +586,13 @@ fn built(
     builder.build().ok()
 }
 
+fn xml_escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
 /// Records what `draw` puts into a frame 200 wide and 100 high, with the pointer at (30, 40).
 #[cfg(test)]
 pub(crate) fn record(
@@ -477,6 +609,15 @@ pub(crate) fn record(
         ));
         recording
     })
+}
+
+/// Loads the SVG renderer's fonts, so that turned text is recorded from here on.
+#[cfg(test)]
+pub(crate) fn load_svg_fonts(cx: &mut gpui::TestAppContext) {
+    record(cx, |frame| {
+        frame.svg_fonts_loaded();
+    });
+    cx.run_until_parked();
 }
 
 #[cfg(test)]
@@ -722,6 +863,68 @@ mod tests {
             assert_eq!(frame.inset(past).pointer(), None);
         });
         assert!(recording.reads_pointer());
+    }
+
+    #[gpui::test]
+    fn a_turned_label_waits_for_the_svg_fonts(cx: &mut TestAppContext) {
+        let turned = |frame: &mut Frame<'_>| {
+            let label = crate::Label::new("A turned <label> & more").size(10.0);
+            frame.draw(label.at((100.0, 50.0)).centered().rotated(-90.0));
+        };
+        assert!(record(cx, turned).items.is_empty());
+        cx.run_until_parked();
+        let recording = record(cx, turned);
+        let [Item::TurnedText { svg, area, .. }] = &recording.items[..] else {
+            panic!("expected one turned label");
+        };
+        assert!(area.height() > area.width());
+        assert!(area.contains(Point::new(100.0, 50.0)));
+        assert_eq!(area.expand(), *area);
+        assert!(svg.contains("rotate(-90)"));
+        assert!(svg.contains(">A turned &lt;label&gt; &amp; more</text>"));
+    }
+
+    #[gpui::test]
+    fn a_turned_label_keeps_its_svg_when_it_moves(cx: &mut TestAppContext) {
+        load_svg_fonts(cx);
+        let recording = record(cx, |frame| {
+            frame.draw(crate::Label::new("Close").at((20.0, 50.0)).rotated(-45.0));
+            frame
+                .inset(Margin {
+                    left: 30.5,
+                    ..Margin::default()
+                })
+                .draw(crate::Label::new("Close").at((20.0, 10.0)).rotated(-45.0));
+        });
+        let [
+            Item::TurnedText {
+                svg: first,
+                area: first_area,
+                ..
+            },
+            Item::TurnedText {
+                svg: second,
+                area: second_area,
+                ..
+            },
+        ] = &recording.items[..]
+        else {
+            panic!("expected two turned labels");
+        };
+        assert_eq!(first, second);
+        assert_eq!(*second_area, *first_area + Vec2::new(30.5, -40.0));
+    }
+
+    #[gpui::test]
+    fn a_full_turn_stays_plain_text(cx: &mut TestAppContext) {
+        let recording = record(cx, |frame| {
+            frame.draw(crate::Label::new("abcd").at((100.0, 50.0)).rotated(0.0));
+            frame.draw(crate::Label::new("abcd").at((100.0, 50.0)).rotated(360.0));
+            frame.draw(crate::Label::new("abcd").at((100.0, 50.0)));
+        });
+        let texts = recording.texts();
+        assert_eq!(texts.len(), 3);
+        assert!(texts.iter().all(|text| *text == texts[0]));
     }
 
     #[gpui::test]

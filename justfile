@@ -1,4 +1,7 @@
 software_vulkan := "/usr/share/vulkan/icd.d/lvp_icd.json"
+# GPUI's SVG renderer loads every font this file names the first time it draws text.
+# The gallery's file names one font, which keeps tests and screenshots fast and repeatable.
+gallery_fonts := justfile_directory() / "crates/gallery/assets/fonts/fonts.conf"
 
 default: check
 
@@ -16,7 +19,7 @@ doc:
     RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p gpui-vis-layout -p gpui-vis
 
 test:
-    cargo test -p gpui-vis-layout -p gpui-vis
+    FONTCONFIG_FILE="{{gallery_fonts}}" cargo test -p gpui-vis-layout -p gpui-vis
 
 # Open the gallery window.
 gallery:
@@ -31,5 +34,5 @@ shots directory="shots":
         export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
         export LIBGL_ALWAYS_SOFTWARE=1
     fi
-    export FONTCONFIG_FILE="{{justfile_directory()}}/crates/gallery/assets/fonts/fonts.conf"
+    export FONTCONFIG_FILE="{{gallery_fonts}}"
     cargo run -p gallery --no-default-features --features screenshot --bin shots -- "{{directory}}"

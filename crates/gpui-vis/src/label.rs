@@ -1,7 +1,7 @@
 //! Text placed at a point.
 
 use gpui::{Hsla, SharedString};
-use kurbo::Point;
+use kurbo::{Point, Vec2};
 
 use crate::{Draw, Frame};
 
@@ -22,6 +22,7 @@ pub struct Label {
     placement: Placement,
     color: Option<Hsla>,
     size: Option<f64>,
+    degrees: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,6 +43,7 @@ impl Label {
             placement: Placement::RightOf,
             color: None,
             size: None,
+            degrees: 0.0,
         }
     }
 
@@ -92,27 +94,53 @@ impl Label {
         self.size = Some(size);
         self
     }
+
+    /// Turns the label clockwise by `degrees` about its point.
+    ///
+    /// The placement applies before the turn. `above().rotated(-90.0)` gives text
+    /// that reads upward, with its baseline on the point.
+    ///
+    /// GPUI draws glyphs upright only, so a turned label goes through its SVG
+    /// renderer. That has three effects:
+    ///
+    /// - The renderer loads the system fonts on first use, in the background.
+    ///   Turned labels appear once that ends.
+    /// - The renderer does not see fonts that the application added at run time.
+    ///   It falls back to a sans-serif font for them.
+    /// - Each distinct label is cached as an image until the window closes. Turn
+    ///   static text such as titles, not text that changes every frame.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis::Label;
+    ///
+    /// let title = Label::new("Temperature (°C)").at((12.0, 150.0)).above().rotated(-90.0);
+    /// ```
+    pub fn rotated(mut self, degrees: f64) -> Self {
+        self.degrees = degrees;
+        self
+    }
 }
 
 impl Draw for Label {
     fn draw(self, frame: &mut Frame<'_>) {
         let size = self.size.unwrap_or(frame.theme().font_size);
         let color = self.color.unwrap_or(frame.theme().text);
-        let (at, placement) = (self.at, self.placement);
-        frame.text(self.text, size, color, |width, ascent, cap_height| {
+        let placement = self.placement;
+        let offset = move |width: f64, ascent: f64, cap_height: f64| {
             let x = match placement {
-                Placement::RightOf => at.x,
-                Placement::LeftOf => at.x - width,
-                Placement::Above | Placement::Below | Placement::Centered => at.x - width / 2.0,
+                Placement::RightOf => 0.0,
+                Placement::LeftOf => -width,
+                Placement::Above | Placement::Below | Placement::Centered => -width / 2.0,
             };
             let baseline = match placement {
-                Placement::Above => at.y,
-                Placement::Below => at.y + cap_height,
-                Placement::RightOf | Placement::LeftOf | Placement::Centered => {
-                    at.y + cap_height / 2.0
-                }
+                Placement::Above => 0.0,
+                Placement::Below => cap_height,
+                Placement::RightOf | Placement::LeftOf | Placement::Centered => cap_height / 2.0,
             };
-            Point::new(x, baseline - ascent)
-        });
+            Vec2::new(x, baseline - ascent)
+        };
+        frame.text(self.text, size, color, self.at, self.degrees, offset);
     }
 }
