@@ -1,5 +1,7 @@
 //! Curves decide how a generator joins consecutive points.
 
+mod basis;
+mod bundle;
 mod linear;
 mod step;
 
@@ -34,6 +36,21 @@ pub enum Curve {
     StepBefore,
     /// Horizontal and vertical segments. The y value changes at the later point.
     StepAfter,
+    /// A cubic B-spline. It passes through the first and last points and near the others.
+    Basis,
+    /// A cubic B-spline that forms a loop.
+    BasisClosed,
+    /// A cubic B-spline that stops short of the first and last points.
+    BasisOpen,
+    /// A B-spline pulled toward the straight line from the first point to the last.
+    ///
+    /// `beta` runs from 0, the straight line, to 1, the same curve as `Basis`.
+    /// d3 defaults to 0.85. The curve suits lines, such as bundled edges. It
+    /// writes nothing for a single point.
+    Bundle {
+        /// How closely the curve follows its points, from 0 to 1.
+        beta: f64,
+    },
 }
 
 impl Curve {
@@ -44,6 +61,10 @@ impl Curve {
             Curve::Step => Box::new(step::Step::new(0.5)),
             Curve::StepBefore => Box::new(step::Step::new(0.0)),
             Curve::StepAfter => Box::new(step::Step::new(1.0)),
+            Curve::Basis => Box::new(basis::Basis::default()),
+            Curve::BasisClosed => Box::new(basis::BasisClosed::default()),
+            Curve::BasisOpen => Box::new(basis::BasisOpen::default()),
+            Curve::Bundle { beta } => Box::new(bundle::Bundle::new(beta)),
         }
     }
 }
