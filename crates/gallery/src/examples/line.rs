@@ -1,4 +1,4 @@
-//! A line chart over time, with a grid and a crosshair that follows the pointer.
+//! A line over a filled area, with a grid and a crosshair that follows the pointer.
 
 use std::rc::Rc;
 
@@ -40,8 +40,12 @@ impl Render for LineExample {
 
             let dashes = Stroke::new(plot.theme().grid).dashed(3.0, 3.0);
             plot.draw(grid::rows(&y).stroke(dashes));
+            plot.fill(
+                shape::area(closes.clone(), y.at(0.0), Curve::MonotoneX),
+                blue.opacity(0.2),
+            );
             plot.stroke(
-                shape::line(closes, Curve::Linear),
+                shape::line(closes, Curve::MonotoneX),
                 Stroke::new(blue).width(1.5),
             );
             plot.draw(axis::bottom(&x));

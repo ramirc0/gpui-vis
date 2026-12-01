@@ -32,6 +32,26 @@ pub fn examples() -> Vec<Example> {
             hover: Some((420.0, 200.0)),
         },
         Example {
+            name: "area",
+            open: examples::area::open,
+            hover: None,
+        },
+        Example {
+            name: "curves",
+            open: examples::curves::open,
+            hover: None,
+        },
+        Example {
+            name: "radial",
+            open: examples::radial::open,
+            hover: None,
+        },
+        Example {
+            name: "radar",
+            open: examples::radar::open,
+            hover: None,
+        },
+        Example {
             name: "axes",
             open: examples::axes::open,
             hover: None,
