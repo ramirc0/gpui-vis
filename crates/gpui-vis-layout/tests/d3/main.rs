@@ -6,5 +6,8 @@ mod array_nice;
 mod array_tick_increment;
 mod array_tick_step;
 mod array_ticks;
+mod format_format;
+mod format_precision;
+mod format_types;
 mod scale_linear;
 mod shape_line;
