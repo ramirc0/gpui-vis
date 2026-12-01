@@ -1,0 +1,34 @@
+software_vulkan := "/usr/share/vulkan/icd.d/lvp_icd.json"
+
+default: check
+
+# Format, lint, document and test.
+check: format-check lint doc test
+
+format-check:
+    cargo fmt --all --check
+
+lint:
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy -p gallery --no-default-features --features screenshot --all-targets -- -D warnings
+
+doc:
+    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p gpui-vis-layout -p gpui-vis
+
+test:
+    cargo test -p gpui-vis-layout -p gpui-vis
+
+# Open the gallery window.
+gallery:
+    cargo run -p gallery
+
+# Render every gallery example to a PNG without a display.
+shots directory="shots":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -f "{{software_vulkan}}" ]; then
+        export VK_DRIVER_FILES="{{software_vulkan}}"
+        export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+        export LIBGL_ALWAYS_SOFTWARE=1
+    fi
+    cargo run -p gallery --no-default-features --features screenshot --bin shots -- "{{directory}}"

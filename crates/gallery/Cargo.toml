@@ -1,0 +1,35 @@
+[package]
+name = "gallery"
+description = "Example charts for gpui-vis"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+default = ["window"]
+window = ["gpui_platform/x11", "gpui_platform/wayland"]
+screenshot = ["gpui/test-support", "gpui_platform/test-support", "dep:gpui_wgpu"]
+
+[dependencies]
+gpui.workspace = true
+gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
+gpui-vis.workspace = true
+log = "0.4"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_wgpu = { workspace = true, features = ["test-support"], optional = true }
+
+[[bin]]
+name = "gallery"
+path = "src/main.rs"
+required-features = ["window"]
+
+[[bin]]
+name = "shots"
+path = "src/bin/shots.rs"
+required-features = ["screenshot"]
+
+[lints]
+workspace = true

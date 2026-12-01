@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/gpui-vis-layout", "crates/gpui-vis", "crates/gallery"]
+default-members = ["crates/gpui-vis-layout", "crates/gpui-vis"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Christian Ramirez"]
+
+[workspace.dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.15", default-features = false }
+gpui-vis = { path = "crates/gpui-vis" }
+gpui-vis-layout = { path = "crates/gpui-vis-layout" }
+kurbo = "0.13"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
