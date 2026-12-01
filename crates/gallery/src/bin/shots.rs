@@ -1,9 +1,15 @@
 //! Renders every gallery example to a PNG without a display.
 //!
 //! Usage: `shots [DIRECTORY]`. An example with a hover position gets a second
-//! file, `<name>-hover.png`, taken with the pointer there.
+//! file, `<name>-hover.png`, taken with the pointer there. The tool then moves
+//! the pointer and prints how long the page takes to draw again.
 
-use std::{borrow::Cow, path::PathBuf, sync::Arc};
+use std::{
+    borrow::Cow,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use gallery::{FONT, FONT_FAMILY, examples};
 use gpui::{
@@ -14,6 +20,8 @@ use gpui::{
 
 const PAGE_WIDTH: f32 = 800.0;
 const PAGE_HEIGHT: f32 = 480.0;
+/// How many frames are timed under a moving pointer.
+const REDRAWS: usize = 21;
 
 /// Prints GPUI's warnings, and which GPU adapter it picked.
 struct StderrLog;
@@ -68,6 +76,31 @@ fn save(cx: &mut HeadlessAppContext, window: AnyWindowHandle, path: PathBuf) -> 
     Ok(())
 }
 
+/// Returns the median time to build a frame after the pointer moves beside `(x, y)`.
+///
+/// The time covers layout, the chart's closure and painting into the scene. It leaves out the GPU.
+fn redraw_time(
+    cx: &mut HeadlessAppContext,
+    window: AnyWindowHandle,
+    (x, y): (f32, f32),
+) -> gpui::Result<Duration> {
+    let mut times = Vec::with_capacity(REDRAWS);
+    for step in 0..REDRAWS {
+        times.push(cx.update_window(window, |_, window, cx| {
+            let pointer = MouseMoveEvent {
+                position: point(px(x + (step % 2) as f32), px(y)),
+                ..Default::default()
+            };
+            window.dispatch_event(pointer.to_platform_input(), cx);
+            let start = Instant::now();
+            window.draw(cx).clear(cx);
+            start.elapsed()
+        })?);
+    }
+    times.sort();
+    Ok(times[REDRAWS / 2])
+}
+
 fn main() -> gpui::Result<()> {
     log::set_logger(&StderrLog).ok();
     log::set_max_level(log::LevelFilter::Info);
@@ -104,6 +137,12 @@ fn main() -> gpui::Result<()> {
                 window.into(),
                 directory.join(format!("{}-hover.png", example.name)),
             )?;
+            let redraw = redraw_time(&mut cx, window.into(), (x, y))?;
+            println!(
+                "{} redraws under the pointer in {:.2} ms",
+                example.name,
+                redraw.as_secs_f64() * 1e3
+            );
         }
     }
     Ok(())

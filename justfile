@@ -26,7 +26,7 @@ gallery:
     cargo run -p gallery
 
 # Render every gallery example to a PNG without a display.
-shots directory="shots":
+shots directory="shots" profile="dev":
     #!/usr/bin/env bash
     set -euo pipefail
     if [ -f "{{software_vulkan}}" ]; then
@@ -35,4 +35,7 @@ shots directory="shots":
         export LIBGL_ALWAYS_SOFTWARE=1
     fi
     export FONTCONFIG_FILE="{{gallery_fonts}}"
-    cargo run -p gallery --no-default-features --features screenshot --bin shots -- "{{directory}}"
+    cargo run --profile "{{profile}}" -p gallery --no-default-features --features screenshot --bin shots -- "{{directory}}"
+
+# Time each hover page's redraw in an optimized build.
+bench: (shots "shots" "release")

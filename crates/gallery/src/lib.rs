@@ -96,5 +96,15 @@ pub fn examples() -> Vec<Example> {
             open: examples::edges::open,
             hover: None,
         },
+        Example {
+            name: "benchmark-line",
+            open: examples::benchmark::open,
+            hover: Some((420.0, 200.0)),
+        },
+        Example {
+            name: "benchmark-dots",
+            open: examples::dots::open_many,
+            hover: Some((560.0, 300.0)),
+        },
     ]
 }

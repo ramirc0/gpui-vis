@@ -176,6 +176,18 @@ pub fn bumps(layers: usize, count: usize) -> Vec<Vec<f64>> {
     rows
 }
 
+/// Returns `count` invented values, each a small random step from the one before.
+pub fn random_walk(count: usize) -> Rc<[f64]> {
+    let mut sequence = Sequence(3);
+    let mut value = 0.0;
+    (0..count)
+        .map(|_| {
+            value += sequence.next() - 0.5;
+            value
+        })
+        .collect()
+}
+
 /// Returns `count` invented points in two loose clusters.
 pub fn clustered_points(count: usize) -> Rc<[(f64, f64)]> {
     let mut sequence = Sequence(42);

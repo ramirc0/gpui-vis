@@ -16,19 +16,30 @@ const MARGIN: Margin = Margin {
 
 struct DotsExample {
     points: Rc<[(f64, f64)]>,
+    radius: f64,
 }
 
 /// Opens the page.
 pub fn open(cx: &mut App) -> AnyView {
     cx.new(|_| DotsExample {
         points: clustered_points(300),
+        radius: 3.0,
+    })
+    .into()
+}
+
+/// Opens the page with 10,000 dots, to show what a redraw costs.
+pub fn open_many(cx: &mut App) -> AnyView {
+    cx.new(|_| DotsExample {
+        points: clustered_points(10_000),
+        radius: 1.5,
     })
     .into()
 }
 
 impl Render for DotsExample {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let points = self.points.clone();
+        let (points, radius) = (self.points.clone(), self.radius);
         chart(move |frame| {
             let mut plot = frame.inset(MARGIN);
             let x = scale::Linear::new(points.iter().map(|point| point.0), plot.x_range()).nice();
@@ -48,11 +59,11 @@ impl Render for DotsExample {
             plot.draw(axis::left(&y));
             for (index, &dot) in dots.iter().enumerate() {
                 if hovered != Some(index) {
-                    plot.fill(Circle::new(dot, 3.0), blue.opacity(0.6));
+                    plot.fill(Circle::new(dot, radius), blue.opacity(0.6));
                 }
             }
             if let Some(index) = hovered {
-                plot.fill(Circle::new(dots[index], 6.0), orange);
+                plot.fill(Circle::new(dots[index], radius * 2.0), orange);
                 let (x, y) = points[index];
                 plot.tooltip(dots[index], format!("x {x:.2}  y {y:.2}"));
             }

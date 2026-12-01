@@ -3,6 +3,7 @@
 pub mod area;
 pub mod axes;
 pub mod bars;
+pub mod benchmark;
 pub mod curves;
 pub mod dots;
 pub mod edges;
