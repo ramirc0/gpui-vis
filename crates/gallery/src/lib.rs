@@ -25,9 +25,21 @@ pub struct Example {
 
 /// Returns every gallery page, in display order.
 pub fn examples() -> Vec<Example> {
-    vec![Example {
-        name: "line",
-        open: examples::line::open,
-        hover: Some((420.0, 200.0)),
-    }]
+    vec![
+        Example {
+            name: "line",
+            open: examples::line::open,
+            hover: Some((420.0, 200.0)),
+        },
+        Example {
+            name: "axes",
+            open: examples::axes::open,
+            hover: None,
+        },
+        Example {
+            name: "edges",
+            open: examples::edges::open,
+            hover: None,
+        },
+    ]
 }

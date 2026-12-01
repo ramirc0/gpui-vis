@@ -2,10 +2,12 @@
 
 use std::rc::Rc;
 
+use gpui_vis::jiff::{Timestamp, civil::Date, tz::TimeZone};
+
 /// One trading day of Apple stock.
 pub struct Stock {
-    /// The calendar date, as `YYYY-MM-DD`.
-    pub date: &'static str,
+    /// The start of the trading day in UTC.
+    pub date: Timestamp,
     /// The closing price in US dollars.
     pub close: f64,
 }
@@ -19,8 +21,9 @@ pub fn apple_stock() -> Rc<[Stock]> {
         .skip(1)
         .filter_map(|line| {
             let (date, close) = line.split_once(',')?;
+            let midnight = date.parse::<Date>().ok()?.at(0, 0, 0, 0);
             Some(Stock {
-                date,
+                date: TimeZone::UTC.to_timestamp(midnight).ok()?,
                 close: close.parse().ok()?,
             })
         })
