@@ -7,8 +7,10 @@ mod area;
 mod curve;
 mod line;
 mod polar;
+mod stack;
 
 pub use area::{area, area_between};
 pub use curve::Curve;
 pub use line::line;
 pub use polar::polar;
+pub use stack::{Stack, StackOffset, StackOrder};

@@ -38,3 +38,4 @@ mod shape_curve_natural;
 mod shape_curve_step;
 mod shape_line;
 mod shape_radial;
+mod shape_stack;
