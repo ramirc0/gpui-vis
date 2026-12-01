@@ -74,6 +74,18 @@ pub trait Transform: Copy + fmt::Debug + Default + PartialEq + 'static {
 /// [`Linear`](super::Linear), [`Log`](super::Log), [`Pow`](super::Pow),
 /// [`Symlog`](super::Symlog) and [`Radial`](super::Radial) are this type with
 /// different transforms. They share the methods below.
+///
+/// # Examples
+///
+/// ```
+/// use gpui_vis_layout::scale::{Linear, Pow};
+///
+/// let straight = Linear::new([0.0, 100.0], (0.0, 10.0));
+/// let curved = Pow::sqrt([0.0, 100.0], (0.0, 10.0));
+/// assert_eq!(straight.at(25.0), 2.5);
+/// assert_eq!(curved.at(25.0), 5.0);
+/// assert_eq!(straight.domain(), curved.domain());
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transformed<T> {
     domain: (f64, f64),
