@@ -39,6 +39,7 @@ mod shape_curve_monotone;
 mod shape_curve_natural;
 mod shape_curve_step;
 mod shape_line;
+mod shape_link;
 mod shape_pie;
 mod shape_radial;
 mod shape_stack;
