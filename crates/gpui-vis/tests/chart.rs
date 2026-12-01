@@ -3,8 +3,8 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    Context, Entity, IntoElement, Modifiers, ParentElement, Render, Styled, TestAppContext,
-    VisualTestContext, Window, div, point, px,
+    Bounds, Context, Entity, IntoElement, Modifiers, ParentElement, Pixels, Render, Styled,
+    TestAppContext, VisualTestContext, Window, div, point, px,
 };
 use gpui_vis::{Margin, Point, Rect, chart};
 
@@ -164,4 +164,83 @@ fn only_what_a_clipped_frame_draws_is_cut_to_it(cx: &mut TestAppContext) {
     assert_eq!(masks[1], [130.0, 60.0, 490.0, 330.0]);
     assert_eq!(masks[0], masks[2]);
     assert!(masks[0][0] <= 0.0 && masks[0][1] <= 0.0);
+}
+
+/// A chart at (100, 50) whose plot area starts at (130, 60), with a red box as a tooltip.
+struct Tipped {
+    at: Option<(f64, f64)>,
+}
+
+impl Render for Tipped {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let at = self.at;
+        let chart = chart(move |frame| {
+            let mut plot = frame.inset(MARGIN);
+            if let Some(at) = at {
+                plot.tooltip(at, div().w(px(40.)).h(px(20.)).bg(gpui::red()));
+            }
+        });
+        div()
+            .pt(px(50.))
+            .pl(px(100.))
+            .child(chart.w(px(400.)).h(px(300.)))
+    }
+}
+
+/// Returns the red quads of the last frame, in logical pixels.
+fn red_boxes(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .iter()
+            .filter(|quad| quad.background == gpui::red().into())
+            .map(|quad| quad.bounds.map(|edge| px(edge.0 / scale)))
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn a_tooltip_floats_above_and_right_of_its_point(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| Tipped {
+        at: Some((70.0, 140.0)),
+    });
+    let [content] = red_boxes(cx)[..] else {
+        panic!("expected one tooltip");
+    };
+    assert_eq!(content.size.width, px(40.));
+    let (gap_x, gap_y) = (content.left() - px(200.), px(200.) - content.bottom());
+    assert!(gap_x > px(8.) && gap_x < px(24.), "{gap_x:?}");
+    assert!(gap_y > px(8.) && gap_y < px(24.), "{gap_y:?}");
+}
+
+#[gpui::test]
+fn a_tooltip_flips_to_stay_inside_the_window(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, _| Tipped { at: None });
+    let window_width = cx.update(|window, _| window.viewport_size().width);
+    let x = f64::from(window_width) - 130.0 - 10.0;
+    view.update(cx, |tipped, cx| {
+        tipped.at = Some((x, -55.0));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let [content] = red_boxes(cx)[..] else {
+        panic!("expected one tooltip");
+    };
+    assert!(content.right() < window_width - px(18.), "{content:?}");
+    assert!(content.top() > px(13.), "{content:?}");
+}
+
+#[gpui::test]
+fn a_tooltip_without_a_finite_point_is_not_shown(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, _| Tipped {
+        at: Some((f64::NAN, 10.0)),
+    });
+    assert!(red_boxes(cx).is_empty());
+    view.update(cx, |tipped, cx| {
+        tipped.at = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(red_boxes(cx).is_empty());
 }

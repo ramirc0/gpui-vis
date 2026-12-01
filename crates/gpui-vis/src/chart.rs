@@ -3,16 +3,22 @@
 use std::{cell::Cell, panic::Location, rc::Rc};
 
 use gpui::{
-    App, Bounds, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
-    LayoutId, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Refineable as _, Style, StyleRefinement, Styled, Window, relative,
+    Anchor, AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, Hitbox,
+    HitboxBehavior, InspectorElementId, IntoElement as _, LayoutId, MouseButton, MouseDownEvent,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Refineable as _,
+    Style, StyleRefinement, Styled, Window, anchored, deferred, div, point, px, relative, size,
 };
 use kurbo::{Point, Size};
 
 use crate::{
     Frame, Theme,
-    frame::{ClickListener, Recording},
+    frame::{ClickListener, Recording, Tooltip},
 };
+
+/// The distance between a tooltip and its point, along each axis.
+const TOOLTIP_GAP: f32 = 8.0;
+/// The least distance between a tooltip and the window's edge.
+const TOOLTIP_WINDOW_MARGIN: f32 = 4.0;
 
 /// Creates a chart that draws with `draw`.
 ///
@@ -80,6 +86,7 @@ pub struct Prepainted {
     recording: Recording,
     hitbox: Hitbox,
     pointer: Pointer,
+    tooltips: Vec<AnyElement>,
 }
 
 impl Element for Chart {
@@ -137,15 +144,22 @@ impl Element for Chart {
         let mut recording = Recording::new(theme, position);
         let size = Size::new(bounds.size.width.into(), bounds.size.height.into());
         let draw = self.draw.take()?;
+        let mut tooltips = Vec::new();
         if size.width > 0.0 && size.height > 0.0 {
             window.with_text_style(style.text_style().cloned(), |window| {
                 draw(&mut Frame::new(window, cx, &mut recording, size));
+                for tooltip in recording.tooltips() {
+                    let mut overlay = floating(tooltip, recording.theme(), bounds.origin);
+                    overlay.prepaint_as_root(bounds.origin, AvailableSpace::min_size(), window, cx);
+                    tooltips.push(overlay);
+                }
             });
         }
         Some(Prepainted {
             recording,
             hitbox,
             pointer,
+            tooltips,
         })
     }
 
@@ -164,6 +178,9 @@ impl Element for Chart {
         style.paint(bounds, window, cx, |window, cx| {
             recording.replay(bounds.origin, window, cx);
         });
+        for tooltip in &mut prepainted.tooltips {
+            tooltip.paint(window, cx);
+        }
         track_hover(
             &prepainted.pointer,
             &prepainted.hitbox,
@@ -175,6 +192,33 @@ impl Element for Chart {
             track_clicks(&prepainted.pointer, &prepainted.hitbox, listeners, window);
         }
     }
+}
+
+/// Wraps a tooltip's content in a box that is drawn after the rest of the window.
+///
+/// The box is attached to a square around the point, which keeps the gap when
+/// GPUI moves the box to another side of the point at a window edge.
+fn floating(tooltip: Tooltip, theme: &Theme, origin: gpui::Point<Pixels>) -> AnyElement {
+    let at = origin + point(px(tooltip.at.x as f32), px(tooltip.at.y as f32));
+    let gap = point(px(TOOLTIP_GAP), px(TOOLTIP_GAP));
+    let around = Bounds::new(at - gap, size(gap.x * 2.0, gap.y * 2.0));
+    let content = div()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface)
+        .text_color(theme.text)
+        .text_size(px(theme.font_size as f32))
+        .shadow_md()
+        .child(tooltip.content);
+    let placed = anchored()
+        .attach(around, Anchor::TopRight)
+        .anchor(Anchor::BottomLeft)
+        .snap_to_window_with_margin(px(TOOLTIP_WINDOW_MARGIN))
+        .child(content);
+    deferred(placed).with_priority(1).into_any_element()
 }
 
 fn local(position: gpui::Point<Pixels>, bounds: Bounds<Pixels>) -> Point {

@@ -13,6 +13,10 @@ pub struct Theme {
     pub axis: Hsla,
     /// The color of grid lines.
     pub grid: Hsla,
+    /// The background of tooltips.
+    pub surface: Hsla,
+    /// The color of the outline around tooltips.
+    pub border: Hsla,
     /// The font size of labels, in pixels.
     pub font_size: f64,
 }
@@ -25,6 +29,8 @@ impl Theme {
             text: rgb(0x374151).into(),
             axis: rgb(0x9ca3af).into(),
             grid: rgb(0xe5e7eb).into(),
+            surface: rgb(0xffffff).into(),
+            border: rgb(0xd1d5db).into(),
             font_size: 12.0,
         }
     }
@@ -36,6 +42,8 @@ impl Theme {
             text: rgb(0xd1d5db).into(),
             axis: rgb(0x6b7280).into(),
             grid: rgb(0x374151).into(),
+            surface: rgb(0x1f2937).into(),
+            border: rgb(0x4b5563).into(),
             font_size: 12.0,
         }
     }

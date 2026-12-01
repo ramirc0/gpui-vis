@@ -3,9 +3,9 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    App, AppContext as _, Background, Bounds, ContentMask, Corners, FillOptions, FillRule,
-    FontStyle, Global, Hsla, PathBuilder, PathStyle, Pixels, ShapedLine, SharedString, SvgTextFont,
-    TextAlign, TextRun, TransformationMatrix, Window, point, px, size,
+    AnyElement, App, AppContext as _, Background, Bounds, ContentMask, Corners, FillOptions,
+    FillRule, FontStyle, Global, Hsla, IntoElement, PathBuilder, PathStyle, Pixels, ShapedLine,
+    SharedString, SvgTextFont, TextAlign, TextRun, TransformationMatrix, Window, point, px, size,
 };
 use kurbo::{
     Affine, BezPath, ParamCurve, PathEl, Point, Rect, RoundedRectRadii, Shape, Size, Vec2,
@@ -255,6 +255,42 @@ impl<'a> Frame<'a> {
         });
     }
 
+    /// Shows `content` in a box that floats beside `at`, above everything else in the window.
+    ///
+    /// The box sits above and to the right of the point. It moves to another
+    /// side where the window's edge is in the way. Text takes the theme's
+    /// color and size. Any element works as content, and a `String` is one.
+    /// Nothing is shown for a point with a non-finite coordinate.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{chart, nearest, scale};
+    ///
+    /// let closes = [93.2, 95.4, 98.8, 99.9, 99.5];
+    /// let element = chart(move |frame| {
+    ///     let x = scale::Linear::new([0.0, 4.0], frame.x_range());
+    ///     let y = scale::Linear::new(closes, frame.y_range());
+    ///     let days: Vec<usize> = (0..closes.len()).collect();
+    ///     let hovered = frame
+    ///         .pointer()
+    ///         .and_then(|pointer| nearest(&days, |day| x.at(*day as f64), pointer.x));
+    ///     if let Some(day) = hovered {
+    ///         let at = (x.at(day as f64), y.at(closes[day]));
+    ///         frame.tooltip(at, format!("{:.2}", closes[day]));
+    ///     }
+    /// });
+    /// ```
+    pub fn tooltip(&mut self, at: impl Into<Point>, content: impl IntoElement) {
+        let at = at.into() + self.offset;
+        if at.is_finite() {
+            self.recording.tooltips.push(Tooltip {
+                at,
+                content: content.into_any_element(),
+            });
+        }
+    }
+
     /// Returns the width of `text` at `font_size`.
     pub(crate) fn measure(&mut self, text: &SharedString, font_size: f64) -> f64 {
         f64::from(self.shape(text.clone(), font_size, Hsla::default()).width())
@@ -423,6 +459,14 @@ pub(crate) struct Recording {
     /// The clip of the last item recorded.
     clip: Option<Rect>,
     click_listeners: Vec<ClickListener>,
+    tooltips: Vec<Tooltip>,
+}
+
+/// Content to float beside a point. It is an element, which lives for one frame, so it stays out of `items`.
+pub(crate) struct Tooltip {
+    /// In the chart's coordinates.
+    pub(crate) at: Point,
+    pub(crate) content: AnyElement,
 }
 
 pub(crate) struct ClickListener {
@@ -472,7 +516,16 @@ impl Recording {
             items: Vec::new(),
             clip: None,
             click_listeners: Vec::new(),
+            tooltips: Vec::new(),
         }
+    }
+
+    pub(crate) fn theme(&self) -> &Theme {
+        &self.theme
+    }
+
+    pub(crate) fn tooltips(&mut self) -> Vec<Tooltip> {
+        std::mem::take(&mut self.tooltips)
     }
 
     pub(crate) fn reads_pointer(&self) -> bool {
