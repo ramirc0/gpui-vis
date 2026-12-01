@@ -1,5 +1,6 @@
 //! Scales map data values to positions, and positions back to values.
 
+mod band;
 mod continuous;
 mod linear;
 mod log;
@@ -11,6 +12,7 @@ mod ticks;
 mod time;
 mod time_ticks;
 
+pub use band::Band;
 pub use continuous::Transformed;
 pub use linear::Linear;
 pub use log::Log;

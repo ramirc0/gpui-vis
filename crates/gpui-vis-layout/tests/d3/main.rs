@@ -14,6 +14,7 @@ mod array_ticks;
 mod format_format;
 mod format_precision;
 mod format_types;
+mod scale_band;
 mod scale_linear;
 mod scale_log;
 mod scale_pow;
