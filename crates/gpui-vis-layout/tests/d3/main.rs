@@ -17,6 +17,7 @@ mod format_types;
 mod scale_band;
 mod scale_linear;
 mod scale_log;
+mod scale_ordinal;
 mod scale_pow;
 mod scale_radial;
 mod scale_symlog;

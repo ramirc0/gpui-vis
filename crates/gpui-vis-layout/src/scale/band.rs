@@ -1,8 +1,8 @@
 //! The band scale, after d3-scale's `band.js`.
 
-use std::{borrow::Borrow, collections::HashMap, fmt::Display, hash::Hash};
+use std::{borrow::Borrow, fmt::Display, hash::Hash};
 
-use super::{Positional, Tick};
+use super::{Positional, Tick, ordinal::Domain};
 use crate::javascript;
 
 /// Divides a range into one band per key, for bars and other categorical marks.
@@ -17,10 +17,9 @@ use crate::javascript;
 /// assert_eq!(x.bandwidth(), 30.0);
 /// assert_eq!(x.center("Tue"), 60.0);
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Band<K> {
-    keys: Vec<K>,
-    indexes: HashMap<K, usize>,
+    domain: Domain<K>,
     range: (f64, f64),
     padding_inner: f64,
     padding_outer: f64,
@@ -28,19 +27,6 @@ pub struct Band<K> {
     rounded: bool,
     /// Whether this is a point scale, where `padding` sets the outer padding only.
     points: bool,
-}
-
-impl<K: PartialEq> PartialEq for Band<K> {
-    /// Compares everything but `indexes`, which follows from the keys.
-    fn eq(&self, other: &Self) -> bool {
-        self.keys == other.keys
-            && self.range == other.range
-            && self.padding_inner == other.padding_inner
-            && self.padding_outer == other.padding_outer
-            && self.align == other.align
-            && self.rounded == other.rounded
-            && self.points == other.points
-    }
 }
 
 impl<K: Clone + Eq + Hash> Band<K> {
@@ -58,17 +44,8 @@ impl<K: Clone + Eq + Hash> Band<K> {
     /// assert_eq!(x.at("b"), 40.0);
     /// ```
     pub fn new(keys: impl IntoIterator<Item = K>, range: (f64, f64)) -> Self {
-        let mut distinct = Vec::new();
-        let mut indexes = HashMap::new();
-        for key in keys {
-            if !indexes.contains_key(&key) {
-                indexes.insert(key.clone(), distinct.len());
-                distinct.push(key);
-            }
-        }
         Self {
-            keys: distinct,
-            indexes,
+            domain: Domain::new(keys),
             range,
             padding_inner: 0.0,
             padding_outer: 0.0,
@@ -197,7 +174,7 @@ impl<K: Clone + Eq + Hash> Band<K> {
     /// assert_eq!(Band::new([3, 1, 3, 2], (0.0, 1.0)).domain(), [3, 1, 2]);
     /// ```
     pub fn domain(&self) -> &[K] {
-        &self.keys
+        self.domain.keys()
     }
 
     /// Returns the two ends of the range. The first key sits nearest the first end.
@@ -256,7 +233,7 @@ impl<K: Clone + Eq + Hash> Band<K> {
         K: Borrow<Q>,
         Q: Eq + Hash + ?Sized,
     {
-        let Some(&index) = self.indexes.get(key) else {
+        let Some(index) = self.domain.index_of(key) else {
             return f64::NAN;
         };
         let (start, step, _) = self.layout();
@@ -297,16 +274,16 @@ impl<K: Clone + Eq + Hash> Band<K> {
     pub fn invert(&self, position: f64) -> Option<&K> {
         let (start, step, bandwidth) = self.layout();
         let slot = ((position - start + (step - bandwidth) / 2.0) / step).floor();
-        if !(slot >= 0.0 && slot < self.keys.len() as f64) {
+        if !(slot >= 0.0 && slot < self.domain.keys().len() as f64) {
             return None;
         }
-        self.keys.get(self.slot(slot as usize))
+        self.domain.keys().get(self.slot(slot as usize))
     }
 
     /// Maps a key's index to its place counted from the low end of the range, and back.
     fn slot(&self, index: usize) -> usize {
         if self.range.1 < self.range.0 {
-            self.keys.len() - 1 - index
+            self.domain.keys().len() - 1 - index
         } else {
             index
         }
@@ -314,7 +291,7 @@ impl<K: Clone + Eq + Hash> Band<K> {
 
     /// Returns the start of the lowest band, the step and the bandwidth.
     fn layout(&self) -> (f64, f64, f64) {
-        let count = self.keys.len() as f64;
+        let count = self.domain.keys().len() as f64;
         let (low, high) = if self.range.1 < self.range.0 {
             (self.range.1, self.range.0)
         } else {
@@ -345,7 +322,8 @@ impl<K: Clone + Eq + Hash + Display> Positional for Band<K> {
     /// Returns one tick per key, at the middle of its band. `count` is ignored.
     fn ticks(&self, _count: usize) -> Vec<Tick<K>> {
         let (start, step, bandwidth) = self.layout();
-        self.keys
+        self.domain
+            .keys()
             .iter()
             .enumerate()
             .map(|(index, key)| Tick {
