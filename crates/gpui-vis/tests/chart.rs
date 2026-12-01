@@ -1,4 +1,4 @@
-//! The chart element inside a view: sizing, hover and clicks.
+//! The chart element inside a view: sizing, hover, clicks and clipping.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -6,7 +6,7 @@ use gpui::{
     Context, Entity, IntoElement, Modifiers, ParentElement, Render, Styled, TestAppContext,
     VisualTestContext, Window, div, point, px,
 };
-use gpui_vis::{Margin, Point, chart};
+use gpui_vis::{Margin, Point, Rect, chart};
 
 /// What the chart's closure saw on each run, and the clicks it was told about.
 #[derive(Default)]
@@ -129,4 +129,39 @@ fn a_click_in_the_margin_or_outside_is_ignored(cx: &mut TestAppContext) {
     cx.simulate_click(point(px(110.), px(100.)), Modifiers::default());
     cx.simulate_click(point(px(50.), px(20.)), Modifiers::default());
     assert!(seen.borrow().clicks.is_empty());
+}
+
+struct Clipping;
+
+impl Render for Clipping {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let chart = chart(|frame| {
+            let mut plot = frame.inset(MARGIN);
+            let square = Rect::new(-5.0, -5.0, 5.0, 5.0);
+            plot.fill(square, gpui::red());
+            plot.clipped().fill(square, gpui::red());
+            plot.fill(square, gpui::red());
+        });
+        div()
+            .pt(px(50.))
+            .pl(px(100.))
+            .child(chart.w(px(400.)).h(px(300.)))
+    }
+}
+
+#[gpui::test]
+fn only_what_a_clipped_frame_draws_is_cut_to_it(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| Clipping);
+    let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+    let masks: Vec<[f32; 4]> = quads
+        .iter()
+        .map(|quad| {
+            let mask = quad.content_mask.bounds;
+            [mask.left(), mask.top(), mask.right(), mask.bottom()].map(|edge| edge.0 / scale)
+        })
+        .collect();
+    assert_eq!(masks.len(), 3);
+    assert_eq!(masks[1], [130.0, 60.0, 490.0, 330.0]);
+    assert_eq!(masks[0], masks[2]);
+    assert!(masks[0][0] <= 0.0 && masks[0][1] <= 0.0);
 }

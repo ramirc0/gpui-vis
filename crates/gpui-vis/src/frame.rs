@@ -3,8 +3,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    App, Background, Bounds, Corners, FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels,
-    ShapedLine, SharedString, TextAlign, TextRun, Window, point, px, size,
+    App, Background, Bounds, ContentMask, Corners, FillOptions, FillRule, Hsla, PathBuilder,
+    PathStyle, Pixels, ShapedLine, SharedString, TextAlign, TextRun, Window, point, px, size,
 };
 use kurbo::{BezPath, ParamCurve, PathEl, Point, Rect, RoundedRectRadii, Shape, Size, Vec2};
 
@@ -42,6 +42,8 @@ pub struct Frame<'a> {
     recording: &'a mut Recording,
     offset: Vec2,
     size: Size,
+    /// The rectangle that drawing is cut to, in the chart's coordinates.
+    clip: Option<Rect>,
 }
 
 impl<'a> Frame<'a> {
@@ -57,6 +59,7 @@ impl<'a> Frame<'a> {
             recording,
             offset: Vec2::ZERO,
             size,
+            clip: None,
         }
     }
 
@@ -98,6 +101,40 @@ impl<'a> Frame<'a> {
                 (self.size.width - margin.left - margin.right).max(0.0),
                 (self.size.height - margin.top - margin.bottom).max(0.0),
             ),
+            clip: self.clip,
+        }
+    }
+
+    /// Returns this frame again, cut off at its edges: nothing drawn through the
+    /// returned frame shows outside it.
+    ///
+    /// Use it for marks that can leave the plot area, such as a line under a
+    /// zoomed scale. Axes draw outside the frame, so they go through the
+    /// unclipped one. This frame is borrowed until the returned one is dropped.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{Curve, Margin, axis, chart, scale, shape};
+    ///
+    /// let element = chart(|frame| {
+    ///     let mut plot = frame.inset(Margin { bottom: 30.0, left: 40.0, ..Margin::default() });
+    ///     let x = scale::Linear::new([2.0, 3.0], plot.x_range());
+    ///     let y = scale::Linear::new([0.0, 25.0], plot.y_range());
+    ///     let squares = (0..=5).map(|n| (x.at(f64::from(n)), y.at(f64::from(n * n))));
+    ///     plot.clipped().stroke(shape::line(squares, Curve::Linear), gpui::blue());
+    ///     plot.draw(axis::bottom(&x));
+    /// });
+    /// ```
+    pub fn clipped(&mut self) -> Frame<'_> {
+        let area = self.size.to_rect() + self.offset;
+        Frame {
+            window: self.window,
+            cx: self.cx,
+            recording: self.recording,
+            offset: self.offset,
+            size: self.size,
+            clip: Some(self.clip.map_or(area, |clip| clip.intersect(area))),
         }
     }
 
@@ -122,7 +159,7 @@ impl<'a> Frame<'a> {
         } else {
             let path = shape.into_path(CURVE_TOLERANCE);
             if path.is_finite() && !path.is_empty() {
-                self.recording.items.push(Item::Fill {
+                self.record(Item::Fill {
                     path,
                     offset: self.offset,
                     background,
@@ -171,7 +208,7 @@ impl<'a> Frame<'a> {
         }
         let path = shape.into_path(CURVE_TOLERANCE);
         if path.is_finite() && !path.is_empty() {
-            self.recording.items.push(Item::Stroke {
+            self.record(Item::Stroke {
                 path,
                 offset: self.offset,
                 stroke,
@@ -227,7 +264,7 @@ impl<'a> Frame<'a> {
             f64::from(cap_height),
         );
         if origin.is_finite() {
-            self.recording.items.push(Item::Text {
+            self.record(Item::Text {
                 line: Box::new(line),
                 origin: origin + self.offset,
             });
@@ -255,12 +292,20 @@ impl<'a> Frame<'a> {
 
     fn quad(&mut self, rect: Rect, radii: RoundedRectRadii, background: Background) {
         if rect.is_finite() {
-            self.recording.items.push(Item::Quad {
+            self.record(Item::Quad {
                 rect: rect.abs() + self.offset,
                 radii,
                 background,
             });
         }
+    }
+
+    fn record(&mut self, item: Item) {
+        if self.recording.clip != self.clip {
+            self.recording.clip = self.clip;
+            self.recording.items.push(Item::Clip(self.clip));
+        }
+        self.recording.items.push(item);
     }
 }
 
@@ -270,6 +315,8 @@ pub(crate) struct Recording {
     pointer: Option<Point>,
     reads_pointer: Cell<bool>,
     items: Vec<Item>,
+    /// The clip of the last item recorded.
+    clip: Option<Rect>,
     click_listeners: Vec<ClickListener>,
 }
 
@@ -301,6 +348,8 @@ enum Item {
         line: Box<ShapedLine>,
         origin: Point,
     },
+    /// Cuts the items after it to a rectangle, or lifts the cut.
+    Clip(Option<Rect>),
 }
 
 impl Recording {
@@ -310,6 +359,7 @@ impl Recording {
             pointer,
             reads_pointer: Cell::new(false),
             items: Vec::new(),
+            clip: None,
             click_listeners: Vec::new(),
         }
     }
@@ -325,24 +375,33 @@ impl Recording {
     /// Paints the recording with the chart's top left at `origin`.
     pub(crate) fn replay(&self, origin: gpui::Point<Pixels>, window: &mut Window, cx: &mut App) {
         let at = |local: Point| point(origin.x + px(local.x as f32), origin.y + px(local.y as f32));
+        let bounds = |rect: &Rect| {
+            Bounds::new(
+                at(rect.origin()),
+                size(px(rect.width() as f32), px(rect.height() as f32)),
+            )
+        };
+        let mut mask = None;
         for item in &self.items {
-            match item {
+            if let Item::Clip(clip) = item {
+                mask = clip.as_ref().map(|clip| ContentMask {
+                    bounds: bounds(clip),
+                });
+                continue;
+            }
+            window.with_content_mask(mask, |window| match item {
                 Item::Quad {
                     rect,
                     radii,
                     background,
                 } => {
-                    let bounds = Bounds::new(
-                        at(rect.origin()),
-                        size(px(rect.width() as f32), px(rect.height() as f32)),
-                    );
                     let corners = Corners {
                         top_left: px(radii.top_left as f32),
                         top_right: px(radii.top_right as f32),
                         bottom_right: px(radii.bottom_right as f32),
                         bottom_left: px(radii.bottom_left as f32),
                     };
-                    window.paint_quad(gpui::fill(bounds, *background).corner_radii(corners));
+                    window.paint_quad(gpui::fill(bounds(rect), *background).corner_radii(corners));
                 }
                 Item::Fill {
                     path,
@@ -374,7 +433,8 @@ impl Recording {
                     line.paint(at(*origin), height, TextAlign::Left, None, window, cx)
                         .ok();
                 }
-            }
+                Item::Clip(_) => {}
+            });
         }
     }
 }
@@ -587,6 +647,61 @@ mod tests {
             recording.items[..],
             [Item::Quad { rect, .. }, Item::Stroke { offset, .. }]
                 if rect == Rect::new(40.0, 10.0, 45.0, 15.0) && offset == Vec2::new(40.0, 10.0)
+        ));
+    }
+
+    #[gpui::test]
+    fn a_clipped_frame_marks_where_its_clip_starts_and_ends(cx: &mut TestAppContext) {
+        let recording = record(cx, |frame| {
+            let margin = Margin {
+                top: 10.0,
+                right: 20.0,
+                bottom: 30.0,
+                left: 40.0,
+            };
+            let mut plot = frame.inset(margin);
+            plot.fill(Rect::new(0.0, 0.0, 5.0, 5.0), red());
+            plot.clipped().fill(Rect::new(-5.0, -5.0, 5.0, 5.0), red());
+            let mut clipped = plot.clipped();
+            assert_eq!((clipped.width(), clipped.height()), (140.0, 60.0));
+            clipped.fill(Rect::new(0.0, 0.0, 1.0, 1.0), red());
+            plot.fill(Rect::new(0.0, 0.0, 2.0, 2.0), red());
+        });
+        assert!(matches!(
+            recording.items[..],
+            [
+                Item::Quad { .. },
+                Item::Clip(Some(clip)),
+                Item::Quad { rect, .. },
+                Item::Quad { .. },
+                Item::Clip(None),
+                Item::Quad { .. },
+            ] if clip == Rect::new(40.0, 10.0, 180.0, 70.0) && rect == Rect::new(35.0, 5.0, 45.0, 15.0)
+        ));
+    }
+
+    #[gpui::test]
+    fn nested_clips_intersect_and_pass_to_inset_frames(cx: &mut TestAppContext) {
+        let recording = record(cx, |frame| {
+            let left = Margin {
+                left: 50.0,
+                ..Margin::default()
+            };
+            let top = Margin {
+                top: 20.0,
+                ..Margin::default()
+            };
+            let mut outer = frame.inset(left);
+            let mut clipped = outer.clipped();
+            let mut inner = clipped.inset(top);
+            inner.fill(Rect::new(0.0, 0.0, 1.0, 1.0), red());
+            inner.clipped().fill(Rect::new(0.0, 0.0, 1.0, 1.0), red());
+        });
+        assert!(matches!(
+            recording.items[..],
+            [Item::Clip(Some(outer)), Item::Quad { .. }, Item::Clip(Some(inner)), Item::Quad { .. }]
+                if outer == Rect::new(50.0, 0.0, 200.0, 100.0)
+                    && inner == Rect::new(50.0, 20.0, 200.0, 100.0)
         ));
     }
 
