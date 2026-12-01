@@ -4,3 +4,4 @@ mod array_nice;
 mod array_tick_increment;
 mod array_tick_step;
 mod array_ticks;
+mod scale_linear;

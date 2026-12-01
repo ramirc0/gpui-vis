@@ -1,14 +1,6 @@
 //! Round tick values for an interval, after d3-array's `ticks.js` and `nice.js`.
 
-/// Rounds to the nearest integer, with ties toward positive infinity, as JavaScript's `Math.round`.
-fn round_half_up(value: f64) -> f64 {
-    let floor = value.floor();
-    if value - floor >= 0.5 {
-        floor + 1.0
-    } else {
-        floor
-    }
-}
+use crate::javascript;
 
 /// Returns the first tick index, the last tick index and the increment.
 ///
@@ -36,8 +28,8 @@ fn tick_spec(start: f64, stop: f64, count: f64) -> (f64, f64, f64) {
     let (mut first, mut last, increment);
     if power < 0.0 {
         let inverse = 10f64.powf(-power) / factor;
-        first = round_half_up(start * inverse);
-        last = round_half_up(stop * inverse);
+        first = javascript::round(start * inverse);
+        last = javascript::round(stop * inverse);
         if first / inverse < start {
             first += 1.0;
         }
@@ -47,8 +39,8 @@ fn tick_spec(start: f64, stop: f64, count: f64) -> (f64, f64, f64) {
         increment = -inverse;
     } else {
         increment = 10f64.powf(power) * factor;
-        first = round_half_up(start / increment);
-        last = round_half_up(stop / increment);
+        first = javascript::round(start / increment);
+        last = javascript::round(stop / increment);
         if first * increment < start {
             first += 1.0;
         }
