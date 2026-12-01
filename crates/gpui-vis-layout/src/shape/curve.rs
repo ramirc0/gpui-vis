@@ -1,6 +1,7 @@
 //! Curves decide how a generator joins consecutive points.
 
 mod linear;
+mod step;
 
 use kurbo::{BezPath, PathEl, Point};
 
@@ -18,6 +19,7 @@ use kurbo::{BezPath, PathEl, Point};
 /// let points = [(0.0, 1.0), (2.0, 3.0)];
 /// assert_eq!(line(points, Curve::Linear).to_svg(), "M0,1 L2,3");
 /// assert_eq!(line(points, Curve::LinearClosed).to_svg(), "M0,1 L2,3 Z");
+/// assert_eq!(line(points, Curve::StepAfter).to_svg(), "M0,1 L2,1 L2,3");
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Curve {
@@ -26,6 +28,12 @@ pub enum Curve {
     Linear,
     /// Straight segments, with one more from the last point back to the first.
     LinearClosed,
+    /// Horizontal and vertical segments. The y value changes midway between two points.
+    Step,
+    /// Horizontal and vertical segments. The y value changes at the earlier point.
+    StepBefore,
+    /// Horizontal and vertical segments. The y value changes at the later point.
+    StepAfter,
 }
 
 impl Curve {
@@ -33,6 +41,9 @@ impl Curve {
         match self {
             Curve::Linear => Box::new(linear::Linear::default()),
             Curve::LinearClosed => Box::new(linear::LinearClosed::default()),
+            Curve::Step => Box::new(step::Step::new(0.5)),
+            Curve::StepBefore => Box::new(step::Step::new(0.0)),
+            Curve::StepAfter => Box::new(step::Step::new(1.0)),
         }
     }
 }

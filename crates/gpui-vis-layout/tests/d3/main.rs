@@ -22,4 +22,5 @@ mod scale_symlog;
 mod scale_tick_format;
 mod scale_time;
 mod shape_area;
+mod shape_curve_step;
 mod shape_line;
