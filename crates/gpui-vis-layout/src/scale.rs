@@ -1,9 +1,11 @@
 //! Scales map data values to positions, and positions back to values.
 
 mod linear;
+mod tick_format;
 mod ticks;
 
 pub use linear::Linear;
+pub use tick_format::tick_format;
 pub use ticks::{nice, tick_increment, tick_step, ticks};
 
 /// A labeled value on a scale, such as one axis tick or one grid line.

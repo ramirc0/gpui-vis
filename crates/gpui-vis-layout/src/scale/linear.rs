@@ -1,7 +1,10 @@
 //! The linear scale, after d3-scale's `continuous.js` and `linear.js`.
 
-use super::{Continuous, Positional, Tick, tick_increment, tick_step, ticks};
-use crate::javascript;
+use super::{Continuous, Positional, Tick, tick_format, tick_increment, ticks};
+use crate::{
+    format::{Notation, Specifier},
+    javascript,
+};
 
 /// Maps a numeric domain to positions with a straight line.
 ///
@@ -143,13 +146,22 @@ impl Linear {
     /// Labels carry enough decimals to tell adjacent ticks apart.
     pub fn ticks(&self, count: usize) -> Vec<Tick<f64>> {
         let (start, stop) = self.domain;
-        let decimals = decimals_for(tick_step(start, stop, count as f64));
+        let format = tick_format(
+            start,
+            stop,
+            count as f64,
+            Specifier {
+                comma: true,
+                notation: Notation::Fixed,
+                ..Specifier::default()
+            },
+        );
         ticks(start, stop, count as f64)
             .into_iter()
             .map(|value| Tick {
                 value,
                 position: self.at(value),
-                label: fixed(value, decimals),
+                label: format.text(value),
             })
             .collect()
     }
@@ -195,41 +207,6 @@ fn normalize(span: (f64, f64), value: f64) -> f64 {
 
 fn interpolate(span: (f64, f64), fraction: f64) -> f64 {
     span.0 * (1.0 - fraction) + span.1 * fraction
-}
-
-/// Returns the decimals that tell ticks `step` apart, after d3-format's `precisionFixed`.
-fn decimals_for(step: f64) -> usize {
-    if !step.is_finite() {
-        return 6;
-    }
-    let scientific = format!("{:e}", step.abs());
-    let exponent: i32 = scientific
-        .split_once('e')
-        .and_then(|(_, exponent)| exponent.parse().ok())
-        .unwrap_or(0);
-    (-exponent).max(0) as usize
-}
-
-/// Formats with a fixed number of decimals, grouped thousands and a typographic minus.
-fn fixed(value: f64, decimals: usize) -> String {
-    let digits = format!("{:.*}", decimals, value.abs());
-    let (integer, fraction) = digits.split_once('.').unwrap_or((&digits, ""));
-    let rounds_to_zero = digits.bytes().all(|byte| byte == b'0' || byte == b'.');
-    let mut label = String::with_capacity(digits.len() + digits.len() / 3 + 3);
-    if value < 0.0 && !rounds_to_zero {
-        label.push('\u{2212}');
-    }
-    for (index, digit) in integer.chars().enumerate() {
-        if index > 0 && (integer.len() - index) % 3 == 0 {
-            label.push(',');
-        }
-        label.push(digit);
-    }
-    if !fraction.is_empty() {
-        label.push('.');
-        label.push_str(fraction);
-    }
-    label
 }
 
 #[cfg(test)]
@@ -289,13 +266,5 @@ mod tests {
         let scale = Linear::new([0.0, 10.0], (0.0, 200.0));
         let positions: Vec<f64> = scale.ticks(5).iter().map(|tick| tick.position).collect();
         assert_eq!(positions, [0.0, 40.0, 80.0, 120.0, 160.0, 200.0]);
-    }
-
-    #[test]
-    fn labels_group_thousands_and_hide_a_negative_zero() {
-        assert_eq!(fixed(1234567.0, 0), "1,234,567");
-        assert_eq!(fixed(-1234.5, 1), "\u{2212}1,234.5");
-        assert_eq!(fixed(-0.001, 2), "0.00");
-        assert_eq!(fixed(999.0, 0), "999");
     }
 }

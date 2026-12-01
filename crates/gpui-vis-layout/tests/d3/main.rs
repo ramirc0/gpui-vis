@@ -10,4 +10,5 @@ mod format_format;
 mod format_precision;
 mod format_types;
 mod scale_linear;
+mod scale_tick_format;
 mod shape_line;
