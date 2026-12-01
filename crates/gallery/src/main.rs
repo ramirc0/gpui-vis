@@ -1,3 +1,85 @@
-//! The windowed gallery.
+//! The windowed gallery: a list of examples beside the selected one.
 
-fn main() {}
+use std::borrow::Cow;
+
+use gallery::{Example, FONT, FONT_FAMILY, examples};
+use gpui::{
+    AnyView, App, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
+    size,
+};
+
+struct Gallery {
+    examples: Vec<Example>,
+    selected: usize,
+    page: AnyView,
+}
+
+impl Gallery {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let examples = examples();
+        let page = (examples[0].open)(cx);
+        Self {
+            examples,
+            selected: 0,
+            page,
+        }
+    }
+
+    fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.selected = index;
+        self.page = (self.examples[index].open)(cx);
+        cx.notify();
+    }
+}
+
+impl Render for Gallery {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let names = self.examples.iter().enumerate().map(|(index, example)| {
+            div()
+                .id(example.name)
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .when(index == self.selected, |name| name.bg(rgb(0xe5e7eb)))
+                .hover(|name| name.bg(rgb(0xf3f4f6)))
+                .on_click(cx.listener(move |gallery, _, _, cx| gallery.select(index, cx)))
+                .child(example.name)
+        });
+        div()
+            .size_full()
+            .flex()
+            .bg(gpui::white())
+            .text_color(rgb(0x1f2937))
+            .font_family(FONT_FAMILY)
+            .child(
+                div()
+                    .w(px(180.))
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .border_r_1()
+                    .border_color(rgb(0xe5e7eb))
+                    .children(names),
+            )
+            .child(div().flex_1().p_4().child(self.page.clone()))
+    }
+}
+
+fn main() {
+    gpui_platform::application().run(|cx: &mut App| {
+        cx.text_system()
+            .add_fonts(vec![Cow::Borrowed(FONT)])
+            .expect("the bundled font loads");
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let bounds = Bounds::centered(None, size(px(1100.), px(700.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        };
+        cx.open_window(options, |_, cx| cx.new(Gallery::new))
+            .expect("the gallery window opens");
+        cx.activate(true);
+    });
+}

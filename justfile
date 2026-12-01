@@ -31,4 +31,5 @@ shots directory="shots":
         export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
         export LIBGL_ALWAYS_SOFTWARE=1
     fi
+    export FONTCONFIG_FILE="{{justfile_directory()}}/crates/gallery/assets/fonts/fonts.conf"
     cargo run -p gallery --no-default-features --features screenshot --bin shots -- "{{directory}}"
