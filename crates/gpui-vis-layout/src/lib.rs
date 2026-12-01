@@ -2,3 +2,6 @@
 
 mod javascript;
 pub mod scale;
+pub mod shape;
+
+pub use kurbo;
