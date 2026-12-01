@@ -2,27 +2,75 @@
 
 mod linear;
 
-use kurbo::{BezPath, Point};
+use kurbo::{BezPath, PathEl, Point};
 
 /// How a line or an area joins its points.
+///
+/// The variants are d3-shape's curves. A closed curve joins its last point
+/// back to its first. An open curve skips the first and last segments, so the
+/// path stays inside the outer points.
+///
+/// # Examples
+///
+/// ```
+/// use gpui_vis_layout::shape::{Curve, line};
+///
+/// let points = [(0.0, 1.0), (2.0, 3.0)];
+/// assert_eq!(line(points, Curve::Linear).to_svg(), "M0,1 L2,3");
+/// assert_eq!(line(points, Curve::LinearClosed).to_svg(), "M0,1 L2,3 Z");
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Curve {
     /// A straight segment between consecutive points.
     #[default]
     Linear,
+    /// Straight segments, with one more from the last point back to the first.
+    LinearClosed,
 }
 
 impl Curve {
     pub(crate) fn writer(self) -> Box<dyn Writer> {
         match self {
             Curve::Linear => Box::new(linear::Linear::default()),
+            Curve::LinearClosed => Box::new(linear::LinearClosed::default()),
         }
     }
 }
 
 /// Writes one curve into a path, a run of points at a time, as a d3 curve object does.
 pub(crate) trait Writer {
-    fn line_start(&mut self);
+    fn line_start(&mut self, run: Run);
     fn line_end(&mut self, path: &mut BezPath);
     fn point(&mut self, path: &mut BezPath, point: Point);
+}
+
+/// Where a run of points sits in its shape. It stands in for the `_line` field of a d3 curve.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Run {
+    /// A line of its own.
+    #[default]
+    Line,
+    /// The first edge of an area.
+    Top,
+    /// The second edge of an area. It continues the path of the first and closes it.
+    Base,
+}
+
+impl Run {
+    /// Writes the first point of a run.
+    fn begin(self, path: &mut BezPath, point: Point) {
+        if self == Run::Base {
+            path.line_to(point);
+        } else {
+            path.move_to(point);
+        }
+    }
+
+    /// Ends a run. `dot` says that the run wrote its first point and nothing after it.
+    fn finish(self, path: &mut BezPath, dot: bool) {
+        let open = !matches!(path.elements().last(), None | Some(PathEl::ClosePath));
+        if open && (self == Run::Base || (self == Run::Line && dot)) {
+            path.close_path();
+        }
+    }
 }

@@ -3,6 +3,7 @@
 use kurbo::{BezPath, Point};
 
 use super::Curve;
+use super::curve::Run;
 
 /// Returns the path through `points`, joined by `curve`.
 ///
@@ -10,6 +11,8 @@ use super::Curve;
 /// restarts after it. Map a missing value to `f64::NAN` to leave a hole.
 /// A point isolated by gaps becomes a closed, zero-length subpath, which a
 /// round or square line cap draws as a dot.
+///
+/// # Examples
 ///
 /// ```
 /// use gpui_vis_layout::shape::{Curve, line};
@@ -26,7 +29,7 @@ pub fn line(points: impl IntoIterator<Item = impl Into<Point>>, curve: Curve) ->
         if point.is_finite() != drawing {
             drawing = !drawing;
             if drawing {
-                writer.line_start();
+                writer.line_start(Run::Line);
             } else {
                 writer.line_end(&mut path);
             }
