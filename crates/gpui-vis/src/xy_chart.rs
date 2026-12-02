@@ -505,14 +505,15 @@ impl XScale {
         let values = || chart.series.iter().flat_map(|series| &series.points);
         let values = || values().map(|(x, _)| x);
         // On a continuous scale, the first and last bars reach half their room past their x values.
-        let numbers = distinct(values().map(XValue::number));
-        let inset = match numbers[..] {
-            [first, .., last] if chart.has_bars() => {
-                let share = least_gap(&numbers).map_or(1.0, |gap| gap / (last - first));
-                (range.1 - range.0) * share / (1.0 + share) / 2.0
-            }
-            [_] if chart.has_bars() => (range.1 - range.0) / 4.0,
-            _ => 0.0,
+        let inset = if chart.has_bars() {
+            let numbers = distinct(values().map(XValue::number));
+            let share = match numbers[..] {
+                [first, .., last] => least_gap(&numbers).map_or(1.0, |gap| gap / (last - first)),
+                _ => 1.0,
+            };
+            (range.1 - range.0) * share / (1.0 + share) / 2.0
+        } else {
+            0.0
         };
         let inset_range = (range.0 + inset, range.1 - inset);
         match values().next() {
@@ -535,15 +536,18 @@ impl XScale {
                 })
             }
             Some(XValue::Number(_)) | None => {
-                let scale = Linear::new(numbers, inset_range);
+                let scale = Linear::new(values().map(XValue::number), inset_range);
                 let scattered = chart.series.iter().all(|series| series.mark == Mark::Dots);
                 Self::Number(if scattered { scale.nice() } else { scale })
             }
         }
     }
 
-    /// Returns the width along x that the bars at one x value share, on a plot `width` wide.
+    /// Returns the width along x that the bars at one x value share, on a plot `width` wide. It is zero without bars.
     fn bar_room(&self, chart: &XyChart, width: f64) -> f64 {
+        if !chart.has_bars() {
+            return 0.0;
+        }
         if let Self::Name(scale) = self {
             return scale.bandwidth();
         }
