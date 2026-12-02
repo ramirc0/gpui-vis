@@ -132,7 +132,7 @@ fn opened(make: fn() -> Data, cx: &mut App) -> AnyView {
         }),
         zoom: PlaneZoom::IDENTITY,
         refining: Refining::default(),
-        shown: Rc::new(RefCell::new(Shown::of(Marks::Fixed))),
+        shown: Rc::new(RefCell::new(Shown::default())),
     })
     .into()
 }
@@ -210,7 +210,9 @@ impl Render for BenchmarkDotsExample {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (data, zoom) = (self.data.clone(), self.zoom);
         let newest = self.shown.borrow().newest();
-        if let (Some(data), Some(view)) = (data.clone(), self.refining.next(zoom, newest)) {
+        if let (Some(data), Some(view)) =
+            (data.clone(), self.refining.next(zoom, Marks::Fixed, newest))
+        {
             let build = move || data.painted(view);
             self.refining
                 .aim(view, cx, |page| &mut page.refining, build);
@@ -236,6 +238,7 @@ impl Render for BenchmarkDotsExample {
                 zoom,
                 size,
                 scale_factor: plot.scale_factor(),
+                marks: Marks::Fixed,
                 draft: false,
             };
             seen.set(Some((size, view.scale_factor)));

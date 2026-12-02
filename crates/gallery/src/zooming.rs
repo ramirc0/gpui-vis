@@ -3,10 +3,10 @@
 //! A page with a million marks draws them as one image. Making that image
 //! takes longer than a frame, so the page makes it off the main thread and
 //! draws what it has in the meantime: the last image, stretched to where its
-//! data now lies. While the view moves, the images are drafts, which are quick
-//! to make and reach past the plot. A view that has stopped gets a full image.
-//! [`Shown`] layers them: the last full image stays on top, so a pan changes
-//! the sharpness only of the strips it brings into view.
+//! data now lies. While the view moves, the images are drafts, which reach
+//! past the plot. A draft of cells is coarse, and a view that has stopped gets
+//! a full image. A draft of dots is as sharp as the window and stays. See
+//! [`Marks`]. [`Shown`] layers the images.
 
 use std::{
     cell::{Cell, RefCell},
@@ -24,8 +24,6 @@ use crate::pace::logs;
 
 /// How far a draft reaches past the plot on each side, as a share of the plot's size.
 const DRAFT_MARGIN: f64 = 0.2;
-/// The pixels of a draft per pixel of the window, along one axis.
-const DRAFT_SHARPNESS: f64 = 0.5;
 /// How far the image of all the data may be magnified when marks have a fixed size. Past this,
 /// a dense region reads as a slab of color where the true picture is separate marks.
 pub const MOST_MAGNIFIED: f64 = 3.0;
@@ -34,7 +32,7 @@ pub const MOST_GROWN: f64 = 2.0;
 /// How far two zooms may differ, as a share, and count as one scale for marks of a fixed size.
 const SAME_SCALE: f64 = 0.02;
 
-/// What an image is made for: a zoom, a plot size, the window's pixels per unit, and a quality.
+/// What an image is made for: a zoom, a plot size, the window's pixels per unit, the marks, and a quality.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
     /// The zoom of the plot.
@@ -43,10 +41,12 @@ pub struct View {
     pub size: (f64, f64),
     /// See `Frame::scale_factor`.
     pub scale_factor: f64,
-    /// Whether the image is a draft: coarser than the window, and reaching past the plot.
+    /// How the marks answer to a zoom, which sets how sharp a draft is.
+    pub marks: Marks,
+    /// Whether the image is a draft, which reaches past the plot.
     ///
-    /// A draft is made while the view moves. It has a quarter of the pixels
-    /// to upload, and its margin holds true marks for a pan or a zoom out.
+    /// A draft is made while the view moves. Its margin holds true marks for
+    /// a pan or a zoom out.
     pub draft: bool,
 }
 
@@ -54,13 +54,19 @@ impl View {
     /// Returns the area the image covers, in the plot's coordinates under [`View::zoom`].
     pub fn extent(&self) -> Rect {
         let margin = if self.draft { DRAFT_MARGIN } else { 0.0 };
-        let (across, down) = (margin * self.size.0, margin * self.size.1);
+        // In whole pixels, so that the image's pixels fall on the window's.
+        let pixels = self.pixels_per_unit();
+        let whole = |length: f64| (margin * length * pixels).round() / pixels;
+        let (across, down) = (whole(self.size.0), whole(self.size.1));
         Rect::new(-across, -down, self.size.0 + across, self.size.1 + down)
     }
 
     /// Returns how many pixels of the image one unit of the plot spans.
     pub fn pixels_per_unit(&self) -> f64 {
-        let sharpness = if self.draft { DRAFT_SHARPNESS } else { 1.0 };
+        let sharpness = match (self.draft, self.marks) {
+            (true, Marks::Scaling) => 0.5,
+            _ => 1.0,
+        };
         self.scale_factor * sharpness
     }
 
@@ -81,6 +87,11 @@ impl View {
     /// Returns whether both views show the same part of the data at the same size.
     pub fn shows_what(&self, other: &Self) -> bool {
         (self.zoom, self.size, self.scale_factor) == (other.zoom, other.size, other.scale_factor)
+    }
+
+    /// Returns whether the image has fewer pixels than the window where both lie.
+    fn is_coarse(&self) -> bool {
+        self.pixels_per_unit() < self.scale_factor
     }
 
     /// Returns where this view's image lies in a plot of `size` under the zoom `now`.
@@ -138,19 +149,20 @@ impl<B: Send + 'static> Refining<B> {
     /// Returns the view to build next for `zoom`, given the view of the image the chart shows.
     ///
     /// A view that shows something else gets a draft. Once the draft of the
-    /// current view is shown, the view has stopped, and it gets its full
-    /// image. Returns `None` before the first frame and when the full image
-    /// is shown.
-    pub fn next(&self, zoom: PlaneZoom, shown: Option<View>) -> Option<View> {
+    /// current view is shown, the view has stopped. A coarse draft then gets
+    /// its full image. Returns `None` before the first frame and when an
+    /// image of the view as sharp as the window is shown.
+    pub fn next(&self, zoom: PlaneZoom, marks: Marks, shown: Option<View>) -> Option<View> {
         let (size, scale_factor) = self.seen.get()?;
         let draft = View {
             zoom,
             size,
             scale_factor,
+            marks,
             draft: true,
         };
         match self.landed.or(shown) {
-            Some(shown) if shown.shows_what(&draft) => shown.draft.then_some(View {
+            Some(shown) if shown.shows_what(&draft) => shown.is_coarse().then_some(View {
                 draft: false,
                 ..draft
             }),
@@ -202,9 +214,7 @@ impl<B: Send + 'static> Refining<B> {
 ///
 /// `P` is what the page keeps with an image, such as the positions of its points.
 pub struct Shown<P> {
-    marks: Marks,
-    /// The last full image. It stays on top where it reaches, so a pan
-    /// changes the sharpness only of the strips it brings into view.
+    /// The last full image.
     full: Option<Image<P>>,
     draft: Option<Image<P>>,
     /// The first full image without zoom, which spans all the data.
@@ -227,24 +237,30 @@ pub struct Image<P> {
 pub enum Marks {
     /// Marks keep their size on screen, as dots do. An image is true only at
     /// the zoom it was made for: stretched, its dots are too large or too small.
+    ///
+    /// A draft is as sharp as the window, so the picture does not change
+    /// when the view stops. Small dots at half the sharpness read as a blur.
     Fixed,
     /// Marks grow with the zoom, as the cells of a heatmap do. A stretched
     /// image is true and only less sharp.
+    ///
+    /// A draft has half the window's sharpness, a quarter of the pixels to
+    /// make and upload. A view that has stopped gets a full image.
     Scaling,
 }
 
-impl<P> Shown<P> {
-    /// Returns an empty set of images for a page with such marks.
-    pub fn of(marks: Marks) -> Self {
+impl<P> Default for Shown<P> {
+    fn default() -> Self {
         Self {
-            marks,
             full: None,
             draft: None,
             whole: None,
             newest: None,
         }
     }
+}
 
+impl<P> Shown<P> {
     /// Sets the image of all the data, for a page that makes one of its own.
     pub fn over_all(&mut self, whole: Raster) {
         self.whole = Some(whole);
@@ -282,25 +298,34 @@ impl<P> Shown<P> {
 
     /// Draws the images into `plot` under `zoom`, each where its data lies.
     ///
-    /// The full image is on top while it is true to the view, see [`Marks`].
-    /// The draft shows where the full image does not reach, and the image of
-    /// all the data where neither does. No two overlap, so translucent marks
-    /// keep their tone.
+    /// With [`Marks::Scaling`] the full image is on top while it is at most
+    /// [`MOST_GROWN`] times magnified, so a pan changes the sharpness only
+    /// of the strips it brings into view. The draft shows where the full
+    /// image does not reach. With [`Marks::Fixed`] the draft is on top,
+    /// because it is the newer image and as sharp. The image of all the data
+    /// shows where neither reaches. No two overlap, so translucent marks keep
+    /// their tone.
     pub fn draw(&self, plot: &mut Frame<'_>, zoom: PlaneZoom) {
+        let Some(marks) = self.newest.map(|newest| newest.marks) else {
+            return;
+        };
         let size = (plot.width(), plot.height());
         let on_top = |image: &&Image<P>| {
             let made = image.view.zoom;
             let grown = [zoom.x.scale / made.x.scale, zoom.y.scale / made.y.scale];
-            match self.marks {
+            match marks {
                 Marks::Fixed => grown.iter().all(|grown| (grown - 1.0).abs() <= SAME_SCALE),
                 Marks::Scaling => grown.iter().all(|grown| *grown <= MOST_GROWN),
             }
         };
         let carried = |image: &Image<P>| (image.raster.clone(), image.view.carried_to(zoom, size));
-        let mut layers: Vec<(Raster, Rect)> = Vec::new();
-        layers.extend(self.full.as_ref().filter(on_top).map(carried));
-        layers.extend(self.draft.as_ref().map(carried));
-        let most_magnified = match self.marks {
+        let full = self.full.as_ref().filter(on_top).map(carried);
+        let draft = self.draft.as_ref().map(carried);
+        let mut layers: Vec<(Raster, Rect)> = match marks {
+            Marks::Fixed => draft.into_iter().chain(full).collect(),
+            Marks::Scaling => full.into_iter().chain(draft).collect(),
+        };
+        let most_magnified = match marks {
             Marks::Fixed => MOST_MAGNIFIED,
             Marks::Scaling => f64::INFINITY,
         };
@@ -393,7 +418,15 @@ mod tests {
             zoom,
             size: (800.0, 400.0),
             scale_factor: 2.0,
+            marks: Marks::Scaling,
             draft,
+        }
+    }
+
+    fn of_dots(view: View) -> View {
+        View {
+            marks: Marks::Fixed,
+            ..view
         }
     }
 
@@ -432,6 +465,19 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_of_dots_is_as_sharp_as_the_window_and_lies_on_its_pixels() {
+        let draft = of_dots(view(PlaneZoom::IDENTITY, true));
+        assert_eq!(draft.pixels(), (2240, 1120));
+        assert_eq!(draft.in_pixels(Point::ZERO), Point::new(320.0, 160.0));
+        // A fifth of 801.3 units is 320.52 pixels, which no image can start at.
+        let odd = View {
+            size: (801.3, 400.0),
+            ..draft
+        };
+        assert_eq!(odd.in_pixels(Point::ZERO).x, 321.0);
+    }
+
+    #[test]
     fn an_image_stays_put_under_its_own_zoom_and_moves_with_another() {
         let size = (800.0, 400.0);
         let full = view(PlaneZoom::IDENTITY, false);
@@ -455,15 +501,30 @@ mod tests {
     #[test]
     fn a_moving_view_gets_drafts_and_a_stopped_one_its_full_image() {
         let refining = Refining::<()>::default();
-        assert_eq!(refining.next(CLOSER, None), None);
+        assert_eq!(refining.next(CLOSER, Marks::Scaling, None), None);
         refining.seen().set(Some(((800.0, 400.0), 2.0)));
 
         let (draft, full) = (view(CLOSER, true), view(CLOSER, false));
-        assert_eq!(refining.next(CLOSER, None), Some(draft));
+        assert_eq!(refining.next(CLOSER, Marks::Scaling, None), Some(draft));
         let elsewhere = view(PlaneZoom::IDENTITY, false);
-        assert_eq!(refining.next(CLOSER, Some(elsewhere)), Some(draft));
-        assert_eq!(refining.next(CLOSER, Some(draft)), Some(full));
-        assert_eq!(refining.next(CLOSER, Some(full)), None);
+        assert_eq!(
+            refining.next(CLOSER, Marks::Scaling, Some(elsewhere)),
+            Some(draft)
+        );
+        assert_eq!(
+            refining.next(CLOSER, Marks::Scaling, Some(draft)),
+            Some(full)
+        );
+        assert_eq!(refining.next(CLOSER, Marks::Scaling, Some(full)), None);
+    }
+
+    #[test]
+    fn a_stopped_view_of_dots_keeps_its_draft() {
+        let refining = Refining::<()>::default();
+        refining.seen().set(Some(((800.0, 400.0), 2.0)));
+        let draft = of_dots(view(CLOSER, true));
+        assert_eq!(refining.next(CLOSER, Marks::Fixed, None), Some(draft));
+        assert_eq!(refining.next(CLOSER, Marks::Fixed, Some(draft)), None);
     }
 
     #[test]
@@ -473,9 +534,12 @@ mod tests {
         let (draft, full) = (view(CLOSER, true), view(CLOSER, false));
         let elsewhere = view(PlaneZoom::IDENTITY, false);
         refining.landed = Some(draft);
-        assert_eq!(refining.next(CLOSER, Some(elsewhere)), Some(full));
+        assert_eq!(
+            refining.next(CLOSER, Marks::Scaling, Some(elsewhere)),
+            Some(full)
+        );
         refining.landed = Some(full);
-        assert_eq!(refining.next(CLOSER, Some(elsewhere)), None);
+        assert_eq!(refining.next(CLOSER, Marks::Scaling, Some(elsewhere)), None);
     }
 
     #[test]

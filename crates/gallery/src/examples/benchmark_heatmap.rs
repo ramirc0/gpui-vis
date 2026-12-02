@@ -72,7 +72,7 @@ fn opened(size: (usize, usize), cx: &mut App) -> AnyView {
         colors: ramp((0.0, 1.0), palette::magma),
         zoom: PlaneZoom::IDENTITY,
         refining: Refining::default(),
-        shown: Rc::new(RefCell::new(Shown::of(Marks::Scaling))),
+        shown: Rc::new(RefCell::new(Shown::default())),
     })
     .into()
 }
@@ -121,7 +121,10 @@ impl Render for BenchmarkHeatmapExample {
         let (grid, cells, zoom) = (self.size, self.cells.clone(), self.zoom);
         let colors = self.colors.clone();
         let newest = self.shown.borrow().newest();
-        if let (Some(cells), Some(view)) = (cells.clone(), self.refining.next(zoom, newest)) {
+        if let (Some(cells), Some(view)) = (
+            cells.clone(),
+            self.refining.next(zoom, Marks::Scaling, newest),
+        ) {
             let colors = colors.clone();
             let build = move || painted(&cells, &colors, view);
             self.refining
@@ -156,6 +159,7 @@ impl Render for BenchmarkHeatmapExample {
                 zoom,
                 size,
                 scale_factor: plot.scale_factor(),
+                marks: Marks::Scaling,
                 draft: false,
             };
             seen.set(Some((size, view.scale_factor)));
