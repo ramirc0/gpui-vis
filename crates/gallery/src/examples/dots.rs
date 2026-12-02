@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use gpui::{AnyView, App, AppContext, Context, IntoElement, Render, Window};
-use gpui_vis::{Circle, Margin, axis, chart, grid, nearest_point, scale, zoom::Transform};
+use gpui_vis::{Circle, Margin, axis, chart, grid, nearest_point, scale, shape, zoom::Transform};
 
 use crate::data::clustered_points;
 
@@ -83,11 +83,8 @@ impl Render for DotsExample {
                 Some(_) => plot.clipped(),
                 None => plot.inset(Margin::default()),
             };
-            for (index, &dot) in dots.iter().enumerate() {
-                if hovered != Some(index) {
-                    inside.fill(Circle::new(dot, radius), blue.opacity(0.6));
-                }
-            }
+            let discs = dots.iter().map(|&dot| Circle::new(dot, radius));
+            inside.fill(shape::merged(discs), blue.opacity(0.6));
             if let Some(index) = hovered {
                 plot.fill(Circle::new(dots[index], radius * 2.0), orange);
                 let (x, y) = points[index];
