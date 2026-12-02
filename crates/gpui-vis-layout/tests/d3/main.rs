@@ -13,6 +13,7 @@ mod array_nice;
 mod array_tick_increment;
 mod array_tick_step;
 mod array_ticks;
+mod delaunay_delaunay;
 mod format_format;
 mod format_precision;
 mod format_types;

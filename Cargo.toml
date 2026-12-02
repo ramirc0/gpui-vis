@@ -16,6 +16,7 @@ gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.15", default-features =
 gpui-vis = { path = "crates/gpui-vis" }
 gpui-vis-layout = { path = "crates/gpui-vis-layout" }
 jiff = "1"
+delaunator = "1.1"
 kurbo = "0.13"
 
 [workspace.lints.rust]
