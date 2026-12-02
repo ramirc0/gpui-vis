@@ -1,0 +1,27 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- `gpui-vis-layout`, the math without GPUI. Each module is ported from d3 with d3's tests.
+  - Scales: `Linear`, `Log`, `Pow`, `Symlog`, `Radial`, `Time`, `Band`, `Ordinal`, `Threshold`, `Sequential` and `Diverging`.
+  - Number formats after d3-format.
+  - Shapes: lines and areas over 20 curves, sectors, pies, stacks, symbols, links and the difference of two lines.
+  - Hierarchies: tree, cluster, treemap, circle packing and partition.
+  - Flows: sankey and chord layouts.
+  - Statistics: bins, quantiles, box summaries and density curves.
+  - Delaunay triangulation and Voronoi cells.
+  - Zoom transforms and a one-dimensional brush.
+  - A word cloud of rectangles after d3-cloud.
+- `gpui-vis`, the GPUI components.
+  - `chart`, an element that draws through a `Frame` in a closure.
+  - Axes, grids, labels, legends, tooltips and annotations.
+  - Click, drag, zoom and brush gestures.
+  - Color palettes and ramps, with light and dark themes.
+  - `XyChart`, which picks its scales and margins from the series it is given.
+- A gallery with one page per chart type, as a window or as PNG files.
