@@ -217,7 +217,10 @@ impl Render for BenchmarkDotsExample {
         let (seen, built) = (self.refining.seen(), self.refining.built());
         let shown = self.shown.clone();
         let on_zoom = cx.listener(|this, next: &Transform, _, cx| {
-            this.zoom = next.limited(this.zoom, 0.5, 400.0);
+            // The view stops at the edges of the data, on each axis by itself.
+            let limited = next.limited(this.zoom, 1.0, 400.0);
+            let plot = this.refining.seen().get();
+            this.zoom = plot.map_or(limited, |(size, _)| limited.within(size));
             cx.notify();
         });
         chart(move |frame| {
