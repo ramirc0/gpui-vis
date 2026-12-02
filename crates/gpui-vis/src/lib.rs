@@ -42,7 +42,7 @@ pub use frame::{Draw, Frame, Margin};
 pub use gesture::Drag;
 pub use gpui_vis_layout::search::{nearest, nearest_point};
 pub use gpui_vis_layout::shape::Curve;
-pub use gpui_vis_layout::{delaunay, format, jiff, scale, shape};
+pub use gpui_vis_layout::{delaunay, format, hierarchy, jiff, scale, shape};
 pub use kurbo::{self, BezPath, Circle, Line, Point, Rect, RoundedRect, Shape};
 pub use label::Label;
 pub use legend::{Legend, Swatch};
