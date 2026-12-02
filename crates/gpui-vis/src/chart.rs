@@ -19,6 +19,7 @@ use crate::{
     Drag, Frame, Theme,
     frame::{Outlines, Recording, Tooltip},
     gesture::{Listener, Listeners, Wheel},
+    raster::Discarded,
 };
 
 /// The distance between a tooltip and its point, along each axis.
@@ -262,6 +263,9 @@ impl Element for Chart {
         cx: &mut App,
     ) {
         let Some(prepainted) = prepainted else { return };
+        for image in Discarded::take(cx) {
+            cx.drop_image(image, Some(window));
+        }
         let recording = &mut prepainted.recording;
         let pointer = &prepainted.kept.pointer;
         let outlines = &mut prepainted.kept.outlines.borrow_mut();
@@ -468,4 +472,55 @@ fn track_wheel(hitbox: &Hitbox, wheels: Rc<[Listener<Wheel>]>, window: &mut Wind
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, IntoElement, Render, TestAppContext};
+
+    use super::*;
+    use crate::Raster;
+
+    /// A chart that draws a raster for as long as the view holds one.
+    struct Rastered {
+        raster: Rc<RefCell<Option<Raster>>>,
+        makes_one: bool,
+    }
+
+    impl Render for Rastered {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (kept, makes_one) = (self.raster.clone(), self.makes_one);
+            chart(move |frame| {
+                if makes_one {
+                    let raster = frame.rasterized_dots([(20.0, 20.0)], 4.0, gpui::red());
+                    frame.draw(&raster);
+                    kept.replace(Some(raster));
+                } else {
+                    kept.take();
+                }
+            })
+        }
+    }
+
+    #[gpui::test]
+    fn a_dropped_raster_leaves_the_atlas_when_a_chart_next_paints(cx: &mut TestAppContext) {
+        let raster = Rc::new(RefCell::new(None));
+        let (view, cx) = cx.add_window_view({
+            let raster = raster.clone();
+            move |_, _| Rastered {
+                raster,
+                makes_one: true,
+            }
+        });
+        let image = raster.borrow().as_ref().expect("a raster").image();
+        assert!(cx.update(|window, _| window.has_image_atlas_entry(&image)));
+
+        view.update(cx, |view, cx| {
+            view.makes_one = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(raster.borrow().is_none());
+        assert!(!cx.update(|window, _| window.has_image_atlas_entry(&image)));
+    }
 }

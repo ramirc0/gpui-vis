@@ -16,6 +16,7 @@ use crate::{
     Drag, Stroke, Theme,
     gesture::{Listener, Listeners, Wheel},
     path_cache::{Outline, PathCache},
+    raster::{Raster, Scratch},
 };
 
 /// The outlines a chart keeps between frames. A path that GPUI cannot build is kept as `None`.
@@ -388,6 +389,60 @@ impl<'a> Frame<'a> {
         }
     }
 
+    /// Returns an image of a disc of `radius` about each center, filled with `fill`.
+    ///
+    /// The image is as large as this frame and as fine as the window's
+    /// pixels. Nothing is drawn yet: pass the result to [`Frame::draw`], on
+    /// this frame and on later ones. Making the image takes time in step with
+    /// the number of centers. Drawing it takes the same time for a hundred
+    /// dots as for a million, which no other way of drawing dots does.
+    ///
+    /// Where discs overlap, a translucent `fill` darkens as overlapping
+    /// circles would. Each center moves to the middle of its pixel. A center
+    /// that is not finite is skipped, and discs end at the frame's edge.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::{cell::RefCell, rc::Rc};
+    ///
+    /// use gpui_vis::{Raster, chart};
+    ///
+    /// let kept: Rc<RefCell<Option<Raster>>> = Rc::default();
+    /// let element = chart(move |frame| {
+    ///     let centers = [(40.0, 30.0), (42.0, 31.0), (120.0, 80.0)];
+    ///     let raster = kept
+    ///         .borrow_mut()
+    ///         .get_or_insert_with(|| frame.rasterized_dots(centers, 3.0, gpui::blue().opacity(0.6)))
+    ///         .clone();
+    ///     frame.draw(&raster);
+    /// });
+    /// ```
+    pub fn rasterized_dots(
+        &mut self,
+        centers: impl IntoIterator<Item = impl Into<Point>>,
+        radius: f64,
+        fill: Hsla,
+    ) -> Raster {
+        let scale = f64::from(self.window.scale_factor());
+        let (origin, size) = (self.area.origin(), self.area.size());
+        let cells = |length: f64| {
+            if length.is_finite() {
+                (length * scale).ceil() as usize
+            } else {
+                0
+            }
+        };
+        let mut coverage = std::mem::take(&mut self.cx.default_global::<Scratch>().0);
+        coverage.reset(cells(size.width), cells(size.height));
+        let in_cells = |center: Point| ((center - origin) * scale).to_point();
+        let centers = centers.into_iter().map(|center| in_cells(center.into()));
+        coverage.add_discs(centers, radius * scale);
+        let raster = Raster::of_dots(&coverage, fill, size, self.cx);
+        self.cx.set_global(Scratch(coverage));
+        raster
+    }
+
     /// Strokes the outline of `shape`.
     ///
     /// Shapes with a non-finite coordinate are skipped. Horizontal and vertical
@@ -747,6 +802,14 @@ impl<'a> Frame<'a> {
             .shape_line(text, px(font_size as f32), &[run], None)
     }
 
+    /// Records `raster` from this frame's top left corner.
+    pub(crate) fn image(&mut self, raster: Raster) {
+        let area = Rect::from_origin_size(self.area.origin(), raster.size()) + self.offset;
+        if area.is_finite() && area.area() > 0.0 {
+            self.record(Item::Image { raster, area });
+        }
+    }
+
     fn quad(&mut self, rect: Rect, radii: RoundedRectRadii, background: Background) {
         if rect.is_finite() {
             self.record(Item::Quad {
@@ -814,6 +877,10 @@ enum Item {
         area: Rect,
         color: Hsla,
     },
+    Image {
+        raster: Raster,
+        area: Rect,
+    },
     /// Cuts the items after it to a rectangle, or lifts the cut.
     Clip(Option<Rect>),
 }
@@ -834,7 +901,9 @@ impl Item {
         match self {
             Item::Quad { .. } => Some(Batch::Quads),
             Item::Fill { .. } | Item::Stroke { .. } => Some(Batch::Paths),
-            Item::Text { .. } | Item::TurnedText { .. } | Item::Clip(_) => None,
+            Item::Text { .. } | Item::TurnedText { .. } | Item::Image { .. } | Item::Clip(_) => {
+                None
+            }
         }
     }
 }
@@ -959,6 +1028,12 @@ impl Recording {
                         )
                         .ok();
                 }
+                Item::Image { raster, area } => {
+                    let (area, round) = (bounds(&area), Corners::default());
+                    window
+                        .paint_image(area, area, round, raster.image(), 0, false)
+                        .ok();
+                }
                 Item::Clip(_) => {}
             });
         };
@@ -1062,6 +1137,15 @@ impl Recording {
             _ => None,
         };
         self.items.iter().filter_map(path).collect()
+    }
+
+    /// Returns each recorded image with its area, in chart coordinates.
+    pub(crate) fn images(&self) -> Vec<(Raster, Rect)> {
+        let image = |item: &Item| match item {
+            Item::Image { raster, area } => Some((raster.clone(), *area)),
+            _ => None,
+        };
+        self.items.iter().filter_map(image).collect()
     }
 
     /// Returns the recorded quads, in chart coordinates. Rules and dashes are quads.
@@ -1169,6 +1253,57 @@ mod tests {
             recording.items[..],
             [Item::Quad { rect, .. }] if rect == Rect::new(10.0, 20.0, 30.0, 60.0)
         ));
+    }
+
+    #[gpui::test]
+    fn rasterized_dots_are_an_image_of_the_frame_in_device_pixels(cx: &mut TestAppContext) {
+        let margin = Margin {
+            top: 10.0,
+            right: 20.0,
+            bottom: 30.0,
+            left: 40.0,
+        };
+        let mut scale = 0.0;
+        let recording = record(cx, |frame| {
+            scale = frame.window.scale_factor();
+            let mut plot = frame.inset(margin);
+            let dots = [(70.0, 30.0), (f64::NAN, 5.0), (500.0, 30.0)];
+            let raster = plot.rasterized_dots(dots, 2.0, red());
+            plot.draw(&raster);
+            plot.draw(&raster);
+        });
+        let [(raster, area), (again, _)] = &recording.images()[..] else {
+            panic!("expected the image twice");
+        };
+        assert_eq!(*area, Rect::new(40.0, 10.0, 180.0, 70.0));
+        assert_eq!(raster.image(), again.image());
+        let image = raster.image();
+        let (columns, rows) = ((140.0 * scale) as usize, (60.0 * scale) as usize);
+        let size = image.size(0);
+        assert_eq!(
+            (size.width.0 as usize, size.height.0 as usize),
+            (columns, rows)
+        );
+        let opacity = |x: f32, y: f32| {
+            let cell = (y * scale) as usize * columns + (x * scale) as usize;
+            image.as_bytes(0).expect("one frame")[4 * cell + 3]
+        };
+        assert_eq!(opacity(70.0, 30.0), 255);
+        assert_eq!(opacity(70.0, 35.0), 0);
+        assert_eq!(opacity(139.0, 30.0), 0);
+    }
+
+    #[gpui::test]
+    fn a_frame_without_area_gives_an_image_that_is_not_drawn(cx: &mut TestAppContext) {
+        let recording = record(cx, |frame| {
+            let mut none = frame.inset(Margin {
+                left: 300.0,
+                ..Margin::default()
+            });
+            let raster = none.rasterized_dots([(1.0, 1.0)], 2.0, red());
+            none.draw(&raster);
+        });
+        assert!(recording.images().is_empty());
     }
 
     #[gpui::test]

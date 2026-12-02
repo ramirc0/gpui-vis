@@ -31,6 +31,7 @@ mod label;
 mod legend;
 pub mod palette;
 mod path_cache;
+pub mod raster;
 mod series;
 mod stroke;
 mod theme;
@@ -49,6 +50,7 @@ pub use gpui_vis_layout::{
 pub use kurbo::{self, BezPath, Circle, Line, Point, Rect, RoundedRect, Shape};
 pub use label::Label;
 pub use legend::{Legend, Swatch};
+pub use raster::Raster;
 pub use series::{Series, XValue};
 pub use stroke::Stroke;
 pub use theme::Theme;

@@ -18,11 +18,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Statistics: bins, quantiles, box summaries and density curves.
   - Delaunay triangulation and Voronoi cells.
   - Zoom transforms and a one-dimensional brush.
+  - `raster::Coverage`, a grid that counts the discs over each pixel.
   - A word cloud of rectangles after d3-cloud.
 - `gpui-vis`, the GPUI components.
   - `chart`, an element that draws through a `Frame` in a closure.
   - Axes, grids, labels, legends, tooltips and annotations.
   - Click, drag, zoom and brush gestures.
   - Color palettes and ramps, with light and dark themes.
+  - `Frame::rasterized_dots` and `Raster`, which draw any number of dots as one image.
   - `XyChart`, which picks its scales and margins from the series it is given.
 - A gallery with one page per chart type, as a window or as PNG files.
