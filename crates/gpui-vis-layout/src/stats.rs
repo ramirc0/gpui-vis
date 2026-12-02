@@ -161,6 +161,9 @@ impl BoxSummary {
     }
 }
 
+/// How many bandwidths from a value its kernel still counts. The kernel is `exp(-18)` of its peak there.
+const KERNEL_REACH: f64 = 6.0;
+
 /// A smooth estimate of how a sample is distributed: a Gaussian kernel
 /// density estimate. A violin plot draws it.
 ///
@@ -229,6 +232,10 @@ impl Density {
     /// Returns the estimated density at `x`. The density of an empty sample
     /// is 0.
     ///
+    /// Only the values within six bandwidths of `x` are added up, so the
+    /// time follows the values near `x`. What the others would add is less
+    /// than 2e-8 of the kernel's peak.
+    ///
     /// # Examples
     ///
     /// ```
@@ -244,7 +251,11 @@ impl Density {
             return 0.0;
         }
         let kernel = |value: &f64| (-0.5 * ((x - value) / self.bandwidth).powi(2)).exp();
-        let sum: f64 = self.sample.iter().map(kernel).sum();
+        let reach = KERNEL_REACH * self.bandwidth;
+        let from = self.sample.partition_point(|&value| value < x - reach);
+        let to = self.sample.partition_point(|&value| value <= x + reach);
+        let near = self.sample.get(from..to).unwrap_or(&self.sample);
+        let sum: f64 = near.iter().map(kernel).sum();
         sum / (self.sample.len() as f64 * self.bandwidth * TAU.sqrt())
     }
 
@@ -310,6 +321,26 @@ mod tests {
         let width = curve[1].0 - curve[0].0;
         let area: f64 = curve.iter().map(|point| point.1 * width).sum();
         assert!((area - 1.0).abs() < 0.01, "{area}");
+    }
+
+    #[test]
+    fn a_density_adds_up_only_the_values_near() {
+        let sample: Vec<f64> = (0..2000).map(|step| f64::from(step) * 0.01).collect();
+        let density = Density::new(sample.iter().copied()).bandwidth(0.05);
+        let peak = 1.0 / (0.05 * TAU.sqrt());
+        for x in [-1.0, 0.0, 3.337, 19.99, 25.0] {
+            let kernel = |value: &f64| (-0.5 * ((x - value) / 0.05_f64).powi(2)).exp();
+            let every: f64 = sample.iter().map(kernel).sum();
+            let exact = every / (sample.len() as f64 * 0.05 * TAU.sqrt());
+            assert!((density.at(x) - exact).abs() < 2e-8 * peak, "{x}");
+        }
+        assert_eq!(density.at(25.0), 0.0);
+        assert!(
+            Density::new([1.0, 2.0])
+                .bandwidth(f64::NAN)
+                .at(1.0)
+                .is_nan()
+        );
     }
 
     #[test]
