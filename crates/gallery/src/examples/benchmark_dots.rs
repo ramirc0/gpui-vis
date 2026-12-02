@@ -1,4 +1,4 @@
-//! A scatter plot of 1,000,000 dots, to show what a redraw costs. Scroll or pinch to zoom, drag to pan.
+//! A scatter plot of 1,000,000 dots or more, to show what a redraw costs. Scroll or pinch to zoom, drag to pan.
 //!
 //! The dots are one image. A pointer move draws the same image. While a zoom or a pan lasts, the page
 //! stretches the image it has, and it makes a sharp one when the view rests.
@@ -61,9 +61,9 @@ pub fn open(cx: &mut App) -> AnyView {
     opened(clustered_points(1_000_000), Look::Plain(0.15), cx)
 }
 
-/// Opens the page with the Rössler attractor, the example of jupyter-scatter.
+/// Opens the page with 5,000,000 points of the Rössler attractor, the example of jupyter-scatter.
 pub fn open_roessler(cx: &mut App) -> AnyView {
-    opened(roessler_attractor(1_000_000), Look::Plain(0.06), cx)
+    opened(roessler_attractor(5_000_000), Look::Plain(0.02), cx)
 }
 
 /// Opens the page as a heat scatter: each dot takes the color of the density at its place.
