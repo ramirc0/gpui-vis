@@ -1,5 +1,9 @@
 //! Assertions shared by the ported tests.
 
+use std::fs;
+use std::path::Path;
+
+use gpui_vis_layout::hierarchy::Hierarchy;
 use gpui_vis_layout::kurbo::{self, Arc, BezPath, PathEl, Point, SvgArc, Vec2};
 
 /// Asserts that `actual` matches the SVG path data `expected`, element by element, within 1e-6.
@@ -143,4 +147,78 @@ pub struct Datum {
     pub name: String,
     pub value: f64,
     pub children: Vec<Datum>,
+}
+
+/// Reads the rows of a comma-separated file in `data/`, without its header.
+pub fn table(name: &str) -> Vec<Vec<String>> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/d3/data")
+        .join(name);
+    let text = fs::read_to_string(path).expect("the fixture exists");
+    let row = |line: &str| line.split(',').map(String::from).collect();
+    text.lines().skip(1).map(row).collect()
+}
+
+/// Nests rows of `(dotted id, value)`. A parent comes before its children.
+fn nested<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str)>) -> Datum {
+    let mut rows = rows.into_iter().map(|(id, value)| Datum {
+        name: id.into(),
+        value: value.parse().unwrap_or(0.0),
+        children: Vec::new(),
+    });
+    let mut root = rows.next().expect("a root row");
+    for datum in rows {
+        let mut parent = &mut root;
+        while parent.name.len() < datum.name.rfind('.').expect("a parent id") {
+            parent = parent
+                .children
+                .iter_mut()
+                .find(|child| datum.name.starts_with(&format!("{}.", child.name)))
+                .expect("a parent comes before its children");
+        }
+        parent.children.push(datum);
+    }
+    root
+}
+
+/// The trees that `data/layouts.csv` covers: `flare.csv` and each case in `shapes.csv`.
+pub const CASES: [&str; 7] = [
+    "flare", "single", "pair", "chain", "uneven", "wide", "empty",
+];
+
+impl Datum {
+    /// Returns the data of one of [`CASES`]. Each name is the full dotted id.
+    pub fn case(name: &str) -> Self {
+        if name == "flare" {
+            let rows = table("flare.csv");
+            return nested(rows.iter().map(|row| (&*row[0], &*row[1])));
+        }
+        let rows = table("shapes.csv");
+        let rows = rows.iter().filter(|row| row[0] == name);
+        nested(rows.map(|row| (&*row[1], &*row[2])))
+    }
+
+    /// Sums the values. Flare is also sorted as d3's flare tests sort it:
+    /// larger values first, ties by id.
+    pub fn hierarchy(&self) -> Hierarchy<&Datum> {
+        let hierarchy = Hierarchy::new(self, |datum| &datum.children).sum(|datum| datum.value);
+        if self.name != "flare" {
+            return hierarchy;
+        }
+        hierarchy.sort(|a, b| {
+            b.value()
+                .total_cmp(&a.value())
+                .then_with(|| a.data().name.cmp(&b.data().name))
+        })
+    }
+}
+
+/// Returns what d3 computes for one of [`CASES`], one row of numbers per node in index order.
+pub fn expected<const N: usize>(case: &str, layout: &str) -> Vec<[f64; N]> {
+    let number = |text: &String| text.parse().expect("a number");
+    table("layouts.csv")
+        .iter()
+        .filter(|row| row[0] == case && row[1] == layout)
+        .map(|row| std::array::from_fn(|at| number(&row[2 + at])))
+        .collect()
 }

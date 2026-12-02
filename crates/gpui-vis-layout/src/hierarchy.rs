@@ -9,6 +9,10 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::ops::Range;
 
+mod tree;
+
+pub use tree::Tree;
+
 /// A tree of data, with a value, a depth and a height for each node.
 ///
 /// The nodes are numbered in breadth-first order: the root is 0, then come
@@ -263,6 +267,16 @@ impl<T> Hierarchy<T> {
     /// ```
     pub fn nodes(&self) -> impl DoubleEndedIterator<Item = Node<'_, T>> + ExactSizeIterator {
         (0..self.entries.len()).map(|index| self.node(index))
+    }
+
+    /// Returns the gap two neighbors in a row keep: 1 for siblings and 2 for
+    /// cousins, as d3's default separation.
+    fn separation(&self, a: usize, b: usize) -> f64 {
+        if self.entries[a].parent == self.entries[b].parent {
+            1.0
+        } else {
+            2.0
+        }
     }
 }
 
