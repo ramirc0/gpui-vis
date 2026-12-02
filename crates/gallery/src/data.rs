@@ -109,6 +109,39 @@ pub fn browser_usage() -> Rc<[BrowserDay]> {
         .collect()
 }
 
+/// The mean share of each browser over one month.
+pub struct BrowserMonth {
+    /// The first day of the month.
+    pub first_day: Date,
+    /// The mean share of each of [`BROWSERS`], in percent.
+    pub shares: [f64; 8],
+}
+
+/// Returns [`browser_usage`] averaged over each month, oldest first.
+pub fn monthly_browser_usage() -> Rc<[BrowserMonth]> {
+    let mut months: Vec<(BrowserMonth, f64)> = Vec::new();
+    for day in browser_usage().iter() {
+        let first_day = TimeZone::UTC.to_datetime(day.date).date().first_of_month();
+        if months.last().map(|(month, _)| month.first_day) != Some(first_day) {
+            let shares = [0.0; 8];
+            months.push((BrowserMonth { first_day, shares }, 0.0));
+        }
+        if let Some((month, days)) = months.last_mut() {
+            for (sum, share) in month.shares.iter_mut().zip(day.shares) {
+                *sum += share;
+            }
+            *days += 1.0;
+        }
+    }
+    months
+        .into_iter()
+        .map(|(mut month, days)| {
+            month.shares = month.shares.map(|sum| sum / days);
+            month
+        })
+        .collect()
+}
+
 /// How often each letter occurs in English text, as a share of all letters.
 ///
 /// The data comes from `@visx/mock-data`.
