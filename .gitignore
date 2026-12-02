@@ -25,3 +25,6 @@ rustc-ice-*.txt
 
 # Gallery screenshots, rendered by `just shots`
 /shots
+
+# Points that pages read from files too large for the repository, see `just roots-data`
+/data

@@ -268,6 +268,11 @@ pub fn examples() -> Vec<Example> {
             pointer: Pointer::Hover(560.0, 300.0),
         },
         Example {
+            name: "benchmark-roots",
+            open: examples::benchmark_dots::open_roots,
+            pointer: Pointer::Hover(560.0, 300.0),
+        },
+        Example {
             name: "benchmark-heatmap",
             open: examples::benchmark_heatmap::open,
             pointer: Pointer::Hover(560.0, 300.0),

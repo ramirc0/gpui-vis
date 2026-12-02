@@ -147,6 +147,10 @@ The gallery's Rössler attractor points follow the `roesslerAttractor` function 
 Copyright 2021 Fritz Lekschas
 ```
 
+## ROOTS t-SNE
+
+The `benchmark-roots` gallery page reads the points of Christopher Akiki's `roots-tsne-data` (https://huggingface.co/datasets/christopher/roots-tsne-data), a t-SNE of the ROOTS corpus. The points are not part of this repository. `just roots-data` downloads them. The dataset is licensed under the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
+
 ## Hanken Grotesk
 
 The gallery bundles Hanken Grotesk Regular for its screenshots. The font is under the SIL Open Font License 1.1. See `crates/gallery/assets/fonts/OFL.txt`.

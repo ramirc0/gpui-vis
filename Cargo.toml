@@ -31,3 +31,9 @@ unsafe_code = "forbid"
 missing_errors_doc = "warn"
 missing_panics_doc = "warn"
 mod_module_files = "warn"
+
+# The gallery at its fastest: `just gallery-fast`. A build takes minutes, so `release` stays as it is.
+[profile.fast]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
