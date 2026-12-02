@@ -3,6 +3,7 @@
 pub mod brush;
 pub mod delaunay;
 pub mod format;
+pub mod hierarchy;
 mod javascript;
 pub mod scale;
 pub mod search;

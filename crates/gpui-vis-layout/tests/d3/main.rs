@@ -18,6 +18,7 @@ mod delaunay_voronoi;
 mod format_format;
 mod format_precision;
 mod format_types;
+mod hierarchy_node;
 mod scale_band;
 mod scale_linear;
 mod scale_log;

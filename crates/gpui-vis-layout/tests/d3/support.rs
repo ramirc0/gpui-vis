@@ -136,3 +136,11 @@ fn along(outline: &[Point], fraction: f64) -> Point {
     }
     *outline.last().expect("an outline has a point")
 }
+
+/// A datum that owns its children, as the objects in d3-hierarchy's tests do.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Datum {
+    pub name: String,
+    pub value: f64,
+    pub children: Vec<Datum>,
+}
