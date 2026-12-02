@@ -192,6 +192,42 @@ impl Density2d {
             |nodes: &[f64], at: f64| nodes.partition_point(|node| *node <= at).saturating_sub(1);
         self.value(below(&self.xs, point.x), below(&self.ys, point.y))
     }
+
+    /// Returns the density at `point`, blended from the four nodes around it.
+    ///
+    /// Where [`Density2d::at`] steps from node to node, this runs smoothly,
+    /// which shows once a chart zooms in past the grid. A point outside the
+    /// nodes takes the density at the nearest edge. A point that is not
+    /// finite gets NaN.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::stats::Density2d;
+    ///
+    /// let density = Density2d::new([(0.0, 0.0), (0.1, 0.2), (4.0, 4.0)], 5).expect("points that differ");
+    /// assert_eq!(density.interpolated((2.0, 3.0)), density.value(2, 3));
+    /// let halfway = (density.value(1, 3) + density.value(2, 3)) / 2.0;
+    /// assert!((density.interpolated((1.5, 3.0)) - halfway).abs() < 1e-12);
+    /// ```
+    pub fn interpolated(&self, point: impl Into<Point>) -> f64 {
+        let point = point.into();
+        if !point.is_finite() {
+            return f64::NAN;
+        }
+        // The node below and how far the place lies toward the next one, from 0 to 1.
+        let place = |nodes: &[f64], at: f64| {
+            let (first, last) = (nodes[0], nodes[nodes.len() - 1]);
+            let steps = (at.clamp(first, last) - first) / (last - first) * (nodes.len() - 1) as f64;
+            let below = (steps as usize).min(nodes.len() - 2);
+            (below, steps - below as f64)
+        };
+        let ((column, across), (row, along)) = (place(&self.xs, point.x), place(&self.ys, point.y));
+        let mix = |from: f64, to: f64, share: f64| from + (to - from) * share;
+        let at_column =
+            |column: usize| mix(self.value(column, row), self.value(column, row + 1), along);
+        mix(at_column(column), at_column(column + 1), across)
+    }
 }
 
 /// The nodes and the kernel width along one axis.
@@ -318,6 +354,24 @@ mod tests {
         }
         assert_eq!(density.at((-9.0, -9.0)), density.value(0, 0));
         assert_eq!(density.at((99.0, 99.0)), density.value(4, 4));
+    }
+
+    #[test]
+    fn an_interpolated_density_meets_the_nodes_and_runs_straight_between_them() {
+        let density = Density2d::new(sample(), 5).expect("a sample with spread");
+        let (xs, ys) = (density.xs().to_vec(), density.ys().to_vec());
+        for (column, row) in [(0, 0), (2, 3), (4, 4), (4, 0)] {
+            let at_node = density.interpolated((xs[column], ys[row]));
+            assert!((at_node - density.value(column, row)).abs() < 1e-15);
+        }
+        let middle = ((xs[1] + xs[2]) / 2.0, (ys[2] + ys[3]) / 2.0);
+        let corners =
+            [(1, 2), (2, 2), (1, 3), (2, 3)].map(|(column, row)| density.value(column, row));
+        let mean = corners.iter().sum::<f64>() / 4.0;
+        assert!((density.interpolated(middle) - mean).abs() < 1e-15);
+        assert_eq!(density.interpolated((-9.0, -9.0)), density.value(0, 0));
+        assert_eq!(density.interpolated((99.0, 99.0)), density.value(4, 4));
+        assert!(density.interpolated((1.0, f64::NAN)).is_nan());
     }
 
     #[test]
