@@ -62,6 +62,10 @@ pub fn nearest_point<P: Into<Point> + Copy>(points: &[P], to: Point, within: f64
     closest
 }
 
+/// The share of the points, as one in this many, past which a search reads all of them in order
+/// and sorts none.
+const LARGE_SHARE: usize = 8;
+
 /// Points sorted into a grid of cells, to find those inside an area without a look at the rest.
 ///
 /// A chart of a million points that has zoomed in shows a small share of
@@ -90,6 +94,8 @@ pub struct PointGrid {
     starts: Vec<u32>,
     /// The indices of the points, cell by cell, ascending inside a cell.
     sorted: Vec<u32>,
+    /// The cell of each point, or `u32::MAX` for one that is not finite.
+    cells: Vec<u32>,
 }
 
 impl PointGrid {
@@ -137,7 +143,13 @@ impl PointGrid {
             count: points.len(),
             starts: vec![0; side * side + 1],
             sorted: Vec::new(),
+            cells: Vec::new(),
         };
+        let cell_of = |point: &Point| {
+            let cell = point.is_finite().then(|| grid.cell_of(*point) as u32);
+            cell.unwrap_or(u32::MAX)
+        };
+        grid.cells = points.iter().map(cell_of).collect();
         // A counting sort: count each cell, turn the counts into starts, then place each index.
         for point in finite() {
             let cell = grid.cell_of(*point);
@@ -197,13 +209,29 @@ impl PointGrid {
         }
         let (first_column, first_row) = self.column_and_row(Point::new(area.x0, area.y0));
         let (last_column, last_row) = self.column_and_row(Point::new(area.x1, area.y1));
-        let mut indices = Vec::new();
-        for row in first_row..=last_row {
+        let held = |row: usize| {
             let first = self.starts[row * self.side + first_column] as usize;
-            let end = self.starts[row * self.side + last_column + 1] as usize;
-            indices.extend(self.sorted[first..end].iter().map(|index| *index as usize));
+            first..self.starts[row * self.side + last_column + 1] as usize
+        };
+        let found: usize = (first_row..=last_row).map(|row| held(row).len()).sum();
+        if found > self.count / LARGE_SHARE {
+            // Many points: one pass over all of them finds the same ones, in order, without a sort.
+            let touched = |cell: u32| {
+                let (column, row) = (cell as usize % self.side, cell as usize / self.side);
+                (first_column..=last_column).contains(&column)
+                    && (first_row..=last_row).contains(&row)
+            };
+            let touched: Vec<bool> = (0..(self.side * self.side) as u32).map(touched).collect();
+            let near = |(_, cell): &(usize, &u32)| touched.get(**cell as usize) == Some(&true);
+            let cells = self.cells.iter().enumerate();
+            return cells.filter(near).map(|(index, _)| index).collect();
         }
-        indices.sort_unstable();
+        let mut indices = Vec::with_capacity(found);
+        for row in first_row..=last_row {
+            indices.extend(self.sorted[held(row)].iter().map(|index| *index as usize));
+        }
+        // Each cell is ascending already, and a stable sort merges such runs quickly.
+        indices.sort();
         indices
     }
 
@@ -316,6 +344,31 @@ mod tests {
             );
             assert!(near.len() < points.len());
         }
+    }
+
+    #[test]
+    fn a_large_share_of_the_points_is_found_as_a_small_one_is() {
+        let points = scattered(5000);
+        let grid = PointGrid::new(points.iter().copied(), 32);
+        // The gather and sort of a small share, applied to any area.
+        let by_cells = |area: Rect| {
+            let (first_column, first_row) = grid.column_and_row(Point::new(area.x0, area.y0));
+            let (last_column, last_row) = grid.column_and_row(Point::new(area.x1, area.y1));
+            let in_cells = |index: &usize| {
+                let (column, row) = grid.column_and_row(Point::from(points[*index]));
+                (first_column..=last_column).contains(&column)
+                    && (first_row..=last_row).contains(&row)
+            };
+            (0..points.len()).filter(in_cells).collect::<Vec<_>>()
+        };
+        let (large, small) = (
+            Rect::new(-90.0, -80.0, 40.0, 80.0),
+            Rect::new(3.0, 3.0, 9.0, 9.0),
+        );
+        assert!(grid.indices_near(large).len() > 5000 / LARGE_SHARE);
+        assert!(grid.indices_near(small).len() < 5000 / LARGE_SHARE);
+        assert_eq!(grid.indices_near(large), by_cells(large));
+        assert_eq!(grid.indices_near(small), by_cells(small));
     }
 
     #[test]
