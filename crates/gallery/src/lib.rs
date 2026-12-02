@@ -170,6 +170,31 @@ pub fn examples() -> Vec<Example> {
             pointer: Pointer::Hover(560.0, 300.0),
         },
         Example {
+            name: "tree",
+            open: examples::tree::open,
+            pointer: Pointer::Away,
+        },
+        Example {
+            name: "dendrogram",
+            open: examples::dendrogram::open,
+            pointer: Pointer::Away,
+        },
+        Example {
+            name: "treemap",
+            open: examples::treemap::open,
+            pointer: Pointer::Hover(300.0, 200.0),
+        },
+        Example {
+            name: "pack",
+            open: examples::pack::open,
+            pointer: Pointer::Hover(330.0, 250.0),
+        },
+        Example {
+            name: "partition",
+            open: examples::partition::open,
+            pointer: Pointer::Hover(480.0, 130.0),
+        },
+        Example {
             name: "legend",
             open: examples::legend::open,
             pointer: Pointer::Away,

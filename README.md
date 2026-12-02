@@ -6,7 +6,7 @@ Low-level visualization components for [GPUI](https://www.gpui.rs), modeled on [
 
 ## Description
 
-gpui-vis supplies the parts of a chart and leaves the composition to you. It has scales, shape generators, axes, grids, legends, tooltips, annotations, brush and zoom. The math is ported from d3 together with d3's tests.
+gpui-vis supplies the parts of a chart and leaves the composition to you. It has scales, shape generators, axes, grids, legends, tooltips, annotations, brush and zoom. It also lays out hierarchies as trees, dendrograms, treemaps, circle packings and partitions. The math is ported from d3 together with d3's tests.
 
 A chart is one element and one closure. The closure receives a `Frame`, builds scales from the frame's size and draws.
 

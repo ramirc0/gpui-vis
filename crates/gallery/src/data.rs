@@ -323,3 +323,72 @@ pub fn shoe_scores() -> [Scores; 3] {
         },
     ]
 }
+
+/// A package or a class of the Flare visualization toolkit.
+pub struct Package {
+    /// The name without the packages above it.
+    pub name: &'static str,
+    /// The size of a class in bytes. A package has none of its own.
+    pub size: f64,
+    /// The rank of the root's package that holds this one. The largest is 0.
+    pub group: usize,
+    /// The packages and classes inside.
+    pub children: Vec<Package>,
+}
+
+impl Package {
+    /// Returns the package with the given name directly under this one.
+    pub fn child(&self, name: &str) -> Option<&Package> {
+        self.children.iter().find(|child| child.name == name)
+    }
+
+    fn total_size(&self) -> f64 {
+        self.size + self.children.iter().map(Self::total_size).sum::<f64>()
+    }
+
+    fn mark(&mut self, group: usize) {
+        self.group = group;
+        for child in &mut self.children {
+            child.mark(group);
+        }
+    }
+}
+
+/// Returns the class hierarchy of the Flare toolkit, with the size of each class.
+///
+/// The data comes from d3-hierarchy's tests.
+pub fn flare() -> Rc<Package> {
+    // Each row follows its parent, so the open packages form a stack.
+    let mut open: Vec<Package> = Vec::new();
+    let close = |open: &mut Vec<Package>| {
+        if let Some(package) = open.pop()
+            && let Some(parent) = open.last_mut()
+        {
+            parent.children.push(package);
+        }
+    };
+    for line in include_str!("data/flare.csv").lines().skip(1) {
+        let Some((id, size)) = line.split_once(',') else {
+            continue;
+        };
+        while open.len() > id.matches('.').count() {
+            close(&mut open);
+        }
+        open.push(Package {
+            name: id.rsplit('.').next().unwrap_or(id),
+            size: size.parse().unwrap_or(0.0),
+            group: 0,
+            children: Vec::new(),
+        });
+    }
+    while open.len() > 1 {
+        close(&mut open);
+    }
+    let mut flare = open.pop().expect("the file has a root row");
+    let mut by_size: Vec<&mut Package> = flare.children.iter_mut().collect();
+    by_size.sort_by(|a, b| b.total_size().total_cmp(&a.total_size()));
+    for (rank, package) in by_size.into_iter().enumerate() {
+        package.mark(rank);
+    }
+    Rc::new(flare)
+}
