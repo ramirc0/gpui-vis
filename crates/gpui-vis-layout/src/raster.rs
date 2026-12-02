@@ -2,7 +2,8 @@
 //!
 //! A scatter plot of a million dots costs the same to paint as an image of
 //! the plot. [`Coverage`] counts how many dots lie over each pixel, and the
-//! caller colors the cells and paints them as one image.
+//! caller colors the cells and paints them as one image. [`Painting`] gives
+//! each dot a color of its own.
 
 use std::{num::NonZero, thread};
 
@@ -34,8 +35,8 @@ pub struct Coverage {
     columns: usize,
     rows: usize,
     cells: Vec<f32>,
-    /// The top left cell of each stamp, by band of rows, while discs are added. Kept for its memory.
-    corners: Vec<Vec<(i32, i32)>>,
+    /// The stamps of the last discs added, emptied. Kept for their memory.
+    corners: Vec<Vec<(i32, i32, ())>>,
 }
 
 impl Coverage {
@@ -149,56 +150,17 @@ impl Coverage {
             return;
         }
         let reach = radius.ceil() as isize;
-        let stamp = Stamp {
-            side: (2 * reach + 1) as usize,
-            shares: shares(radius, reach),
-        };
-        let (columns, rows) = (self.columns as isize, self.rows as isize);
-
-        // Bands of rows share no cell, so each can have a thread of its own.
-        let threads = thread::available_parallelism().map_or(1, NonZero::get);
-        let most_bands = threads.min(MOST_THREADS).min(self.rows);
-        // A power of two, so that the band of a row is a shift. A division per disc costs more.
-        let rows_per_band = self.rows.div_ceil(most_bands).next_power_of_two();
-        let shift = rows_per_band.trailing_zeros();
-        let mut corners = std::mem::take(&mut self.corners);
-        corners.resize_with(self.rows.div_ceil(rows_per_band), Vec::new);
-        let mut discs = 0;
-        // Moved by the reach, a center that can touch the grid is not negative,
-        // so cutting off its fraction is the floor. `f64::floor` is a call on x86-64.
-        let (moved, span) = (reach as f64, (2 * reach) as f64);
-        for center in centers {
-            let center = center.into();
-            let (x, y) = (center.x + moved, center.y + moved);
-            let touches =
-                x >= 0.0 && x < columns as f64 + span && y >= 0.0 && y < rows as f64 + span;
-            if !touches {
-                continue;
-            }
-            let (left, top) = (x as isize - 2 * reach, y as isize - 2 * reach);
-            let first_band = top.max(0) >> shift;
-            let last_band = (top + 2 * reach).min(rows - 1) >> shift;
-            for band in first_band..=last_band {
-                corners[band as usize].push((left as i32, top as i32));
-            }
-            discs += 1;
-        }
-
-        let cells = self.cells.chunks_mut(rows_per_band * self.columns);
-        thread::scope(|scope| {
-            let stamp = &stamp;
-            for (index, (band, corners)) in cells.zip(&corners).enumerate() {
-                let first_row = (index * rows_per_band) as isize;
-                let mut add = move || stamp.add_to(band, columns, first_row, corners);
-                if discs < DISCS_PER_THREAD {
-                    add();
-                } else {
-                    scope.spawn(add);
-                }
+        let shares = shares(radius, reach);
+        let centers = centers.into_iter().map(|center| (center.into(), ()));
+        let kept = std::mem::take(&mut self.corners);
+        let mut bands = Bands::sorted(self.columns, self.rows, reach, centers, kept);
+        bands.paint(&mut self.cells, 1, |cells, first_share, ()| {
+            for (cell, share) in cells.iter_mut().zip(&shares[first_share..]) {
+                *cell += share;
             }
         });
-        corners.iter_mut().for_each(Vec::clear);
-        self.corners = corners;
+        bands.stamps.iter_mut().for_each(Vec::clear);
+        self.corners = bands.stamps;
     }
 }
 
@@ -208,34 +170,261 @@ impl PartialEq for Coverage {
     }
 }
 
-/// The outline of one disc, as the share of each cell it covers.
-struct Stamp {
-    /// The number of cells along a side.
-    side: usize,
-    /// Row by row, `side` cells each.
-    shares: Vec<f32>,
+/// A grid of pixels on which discs are painted, each over the ones before it.
+///
+/// Where [`Coverage`] counts discs of one color, a `Painting` gives each
+/// disc its own. A later disc covers an earlier one, as dots drawn one by
+/// one do, so the order of the discs shows.
+///
+/// A color is four bytes. The last is the opacity, and the order of the
+/// other three is the caller's.
+///
+/// # Examples
+///
+/// ```
+/// use gpui_vis_layout::raster::Painting;
+///
+/// let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+/// let mut painting = Painting::new(5, 1);
+/// painting.add_discs([((0.5, 0.5), red), ((3.5, 0.5), red), ((3.5, 0.5), blue)], 0.75);
+/// let pixels = painting.into_pixels();
+/// assert_eq!(pixels[..4], red);
+/// assert_eq!(pixels[12..16], blue);
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct Painting {
+    columns: usize,
+    rows: usize,
+    /// Four bytes per pixel, row by row. The color bytes are scaled by the opacity until the painting is done.
+    pixels: Vec<u8>,
 }
 
-impl Stamp {
-    /// Adds the stamp to `band` once for each top left corner in `corners`.
+impl Painting {
+    /// Returns a clear painting of `columns` by `rows` pixels.
     ///
-    /// `band` holds whole rows of `columns` cells, the first of which is row
-    /// `first_row` of the grid. The parts of a stamp outside the band are left out.
-    fn add_to(&self, band: &mut [f32], columns: isize, first_row: isize, corners: &[(i32, i32)]) {
-        let side = self.side as isize;
-        let last_row = first_row + band.len() as isize / columns;
-        for &(left, top) in corners {
-            let (left, top) = (left as isize, top as isize);
-            let (first, last) = (left.max(0), (left + side).min(columns));
-            for row in top.max(first_row)..(top + side).min(last_row) {
-                let start = ((row - first_row) * columns + first) as usize;
-                let cells = &mut band[start..start + (last - first) as usize];
-                let shares = &self.shares[((row - top) * side + first - left) as usize..];
-                for (cell, share) in cells.iter_mut().zip(shares) {
-                    *cell += share;
-                }
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::Painting;
+    ///
+    /// let painting = Painting::new(4, 2);
+    /// assert_eq!((painting.columns(), painting.rows()), (4, 2));
+    /// assert_eq!(painting.into_pixels(), [0; 32]);
+    /// ```
+    pub fn new(columns: usize, rows: usize) -> Self {
+        Self {
+            columns,
+            rows,
+            pixels: vec![0; 4 * columns * rows],
+        }
+    }
+
+    /// Returns the number of columns.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::Painting;
+    ///
+    /// assert_eq!(Painting::new(800, 600).columns(), 800);
+    /// ```
+    pub fn columns(&self) -> usize {
+        self.columns
+    }
+
+    /// Returns the number of rows.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::Painting;
+    ///
+    /// assert_eq!(Painting::new(800, 600).rows(), 600);
+    /// ```
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    /// Paints a disc of `radius` pixels about each center, in its color, in the order given.
+    ///
+    /// A disc covers what lies under it as far as its opacity goes. Its rim
+    /// blends by the share of each pixel it covers. As in
+    /// [`Coverage::add_discs`], a center moves to the middle of its pixel, a
+    /// center that is not finite is skipped, and a radius that is not above
+    /// zero paints nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::Painting;
+    ///
+    /// let mut painting = Painting::new(5, 5);
+    /// painting.add_discs([((2.5, 2.5), [10, 20, 30, 255])], 1.5);
+    /// let pixels = painting.into_pixels();
+    /// let pixel = |column: usize, row: usize| &pixels[4 * (5 * row + column)..][..4];
+    /// assert_eq!(pixel(2, 2), [10, 20, 30, 255]);
+    /// assert_eq!(pixel(1, 2), [10, 20, 30, 255]);
+    /// assert_eq!(pixel(0, 2), [0, 0, 0, 0]);
+    /// assert!(pixel(1, 1)[3] > 0 && pixel(1, 1)[3] < 255);
+    /// ```
+    pub fn add_discs(
+        &mut self,
+        discs: impl IntoIterator<Item = (impl Into<Point>, [u8; 4])>,
+        radius: f64,
+    ) {
+        if !(radius > 0.0 && radius.is_finite()) || self.pixels.is_empty() {
+            return;
+        }
+        let reach = radius.ceil() as isize;
+        // In 256ths, so that a pixel inside the disc takes the color as it is.
+        let shares: Vec<u32> = shares(radius, reach)
+            .into_iter()
+            .map(|share| (share * 256.0) as u32)
+            .collect();
+        let discs = discs
+            .into_iter()
+            .map(|(center, color)| (center.into(), color));
+        let bands = Bands::sorted(self.columns, self.rows, reach, discs, Vec::new());
+        bands.paint(&mut self.pixels, 4, |pixels, first_share, color| {
+            let opacity = (u32::from(color[3]) * 256 + 127) / 255;
+            let pixels = pixels.as_chunks_mut::<4>().0.iter_mut();
+            for (pixel, share) in pixels.zip(&shares[first_share..]) {
+                let over = (share * opacity) >> 8;
+                let mix = |above: u8, below: u8| {
+                    ((u32::from(above) * over + u32::from(below) * (256 - over)) >> 8) as u8
+                };
+                *pixel = [
+                    mix(color[0], pixel[0]),
+                    mix(color[1], pixel[1]),
+                    mix(color[2], pixel[2]),
+                    mix(255, pixel[3]),
+                ];
+            }
+        });
+    }
+
+    /// Returns the pixels row by row, four bytes each, the top row first.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::Painting;
+    ///
+    /// let mut painting = Painting::new(2, 1);
+    /// painting.add_discs([((1.5, 0.5), [200, 100, 50, 255])], 0.75);
+    /// assert_eq!(painting.into_pixels()[4..], [200, 100, 50, 255]);
+    /// ```
+    pub fn into_pixels(mut self) -> Vec<u8> {
+        for pixel in self.pixels.as_chunks_mut::<4>().0 {
+            let opacity = u32::from(pixel[3]);
+            if opacity > 0 && opacity < 255 {
+                let whole =
+                    |scaled: u8| ((u32::from(scaled) * 255 + opacity / 2) / opacity).min(255) as u8;
+                *pixel = [whole(pixel[0]), whole(pixel[1]), whole(pixel[2]), pixel[3]];
             }
         }
+        self.pixels
+    }
+}
+
+/// The stamps of one call, sorted into bands of rows that threads can paint apart.
+///
+/// A stamp is the square of cells about a disc. It is kept as its top left
+/// cell and what the disc carries, such as a color.
+struct Bands<T> {
+    columns: usize,
+    rows_per_band: usize,
+    /// The number of cells along a side of a stamp.
+    side: usize,
+    /// Per band, in the order the discs came. A stamp over two bands is in both.
+    stamps: Vec<Vec<(i32, i32, T)>>,
+    discs: usize,
+}
+
+impl<T: Copy + Sync> Bands<T> {
+    /// Sorts the stamps of `discs` that touch a grid of `columns` by `rows` cells.
+    ///
+    /// A center moves to the middle of its cell, and its stamp reaches `reach`
+    /// cells to each side. `stamps` is reused for its memory.
+    fn sorted(
+        columns: usize,
+        rows: usize,
+        reach: isize,
+        discs: impl Iterator<Item = (Point, T)>,
+        mut stamps: Vec<Vec<(i32, i32, T)>>,
+    ) -> Self {
+        // Bands of rows share no cell, so each can have a thread of its own.
+        let threads = thread::available_parallelism().map_or(1, NonZero::get);
+        let most_bands = threads.min(MOST_THREADS).min(rows);
+        // A power of two, so that the band of a row is a shift. A division per disc costs more.
+        let rows_per_band = rows.div_ceil(most_bands).next_power_of_two();
+        let shift = rows_per_band.trailing_zeros();
+        stamps.resize_with(rows.div_ceil(rows_per_band), Vec::new);
+        let mut count = 0;
+        // Moved by the reach, a center that can touch the grid is not negative,
+        // so cutting off its fraction is the floor. `f64::floor` is a call on x86-64.
+        let (moved, span) = (reach as f64, (2 * reach) as f64);
+        let (across, down) = (columns as f64 + span, rows as f64 + span);
+        for (center, carried) in discs {
+            let (x, y) = (center.x + moved, center.y + moved);
+            if !(x >= 0.0 && x < across && y >= 0.0 && y < down) {
+                continue;
+            }
+            let (left, top) = (x as isize - 2 * reach, y as isize - 2 * reach);
+            let first_band = top.max(0) >> shift;
+            let last_band = (top + 2 * reach).min(rows as isize - 1) >> shift;
+            for band in first_band..=last_band {
+                stamps[band as usize].push((left as i32, top as i32, carried));
+            }
+            count += 1;
+        }
+        Self {
+            columns,
+            rows_per_band,
+            side: (2 * reach + 1) as usize,
+            stamps,
+            discs: count,
+        }
+    }
+
+    /// Calls `paint` for each row of each stamp that lies in the grid.
+    ///
+    /// `cells` holds the grid row by row, `per_cell` values for each cell.
+    /// `paint` gets the values of the cells the row covers, the index of the
+    /// row's first share in a stamp, and what the disc carries.
+    fn paint<C: Send>(
+        &self,
+        cells: &mut [C],
+        per_cell: usize,
+        paint: impl Fn(&mut [C], usize, T) + Sync,
+    ) {
+        let (columns, side) = (self.columns as isize, self.side as isize);
+        let row_length = per_cell * self.columns;
+        let bands = cells.chunks_mut(self.rows_per_band * row_length);
+        thread::scope(|scope| {
+            let paint = &paint;
+            for (index, (band, stamps)) in bands.zip(&self.stamps).enumerate() {
+                let first_row = (index * self.rows_per_band) as isize;
+                let last_row = first_row + (band.len() / row_length) as isize;
+                let mut paint_band = move || {
+                    for &(left, top, carried) in stamps {
+                        let (left, top) = (left as isize, top as isize);
+                        let (first, last) = (left.max(0), (left + side).min(columns));
+                        for row in top.max(first_row)..(top + side).min(last_row) {
+                            let start = (row - first_row) as usize * row_length;
+                            let covered = per_cell * first as usize..per_cell * last as usize;
+                            let first_share = ((row - top) * side + first - left) as usize;
+                            paint(&mut band[start..][covered], first_share, carried);
+                        }
+                    }
+                };
+                if self.discs < DISCS_PER_THREAD {
+                    paint_band();
+                } else {
+                    scope.spawn(paint_band);
+                }
+            }
+        });
     }
 }
 
@@ -345,6 +534,89 @@ mod tests {
             alone.add_discs(few.iter().copied(), 3.5);
         }
         assert_eq!(threaded, alone);
+    }
+
+    fn pixel(pixels: &[u8], columns: usize, column: usize, row: usize) -> [u8; 4] {
+        let start = 4 * (columns * row + column);
+        [0, 1, 2, 3].map(|channel| pixels[start + channel])
+    }
+
+    #[test]
+    fn a_later_disc_covers_an_earlier_one() {
+        let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+        let mut painting = Painting::new(9, 5);
+        painting.add_discs([((2.5, 2.5), red), ((5.5, 2.5), blue)], 2.5);
+        let pixels = painting.into_pixels();
+        assert_eq!(pixel(&pixels, 9, 1, 2), red);
+        assert_eq!(pixel(&pixels, 9, 4, 2), blue);
+        assert_eq!(pixel(&pixels, 9, 7, 2), blue);
+
+        let mut reversed = Painting::new(9, 5);
+        reversed.add_discs([((5.5, 2.5), blue), ((2.5, 2.5), red)], 2.5);
+        assert_eq!(pixel(&reversed.into_pixels(), 9, 4, 2), red);
+    }
+
+    #[test]
+    fn a_translucent_disc_lets_the_one_below_show() {
+        let mut painting = Painting::new(3, 3);
+        painting.add_discs(
+            [
+                ((1.5, 1.5), [200, 0, 0, 255]),
+                ((1.5, 1.5), [0, 100, 0, 128]),
+            ],
+            1.0,
+        );
+        let [first, second, third, opacity] = pixel(&painting.into_pixels(), 3, 1, 1);
+        assert!((99..=101).contains(&first) && (49..=51).contains(&second));
+        assert_eq!((third, opacity), (0, 255));
+    }
+
+    #[test]
+    fn a_rim_keeps_its_color_at_part_of_the_opacity() {
+        let mut painting = Painting::new(7, 7);
+        painting.add_discs([((3.5, 3.5), [40, 80, 120, 255])], 2.5);
+        let pixels = painting.into_pixels();
+        let [first, second, third, opacity] = pixel(&pixels, 7, 1, 1);
+        assert!(opacity > 0 && opacity < 255, "the opacity is {opacity}");
+        assert!(first.abs_diff(40) <= 2 && second.abs_diff(80) <= 2 && third.abs_diff(120) <= 2);
+        assert_eq!(pixel(&pixels, 7, 0, 0), [0; 4]);
+    }
+
+    #[test]
+    fn many_colored_discs_on_several_threads_paint_what_one_thread_paints() {
+        let disc = |step: usize| {
+            let center = (
+                (step * 37 % 400) as f64 + 0.5,
+                (step * 91 % 300) as f64 + 0.5,
+            );
+            (
+                center,
+                [
+                    (step % 251) as u8,
+                    (step % 241) as u8,
+                    (step % 239) as u8,
+                    255,
+                ],
+            )
+        };
+        let discs: Vec<_> = (0..2 * DISCS_PER_THREAD).map(disc).collect();
+        let mut threaded = Painting::new(400, 300);
+        threaded.add_discs(discs.iter().copied(), 3.5);
+        let mut alone = Painting::new(400, 300);
+        for few in discs.chunks(DISCS_PER_THREAD / 2) {
+            alone.add_discs(few.iter().copied(), 3.5);
+        }
+        assert_eq!(threaded, alone);
+    }
+
+    #[test]
+    fn discs_outside_a_painting_and_empty_paintings_are_left_alone() {
+        let mut painting = Painting::new(4, 4);
+        let color = [1, 2, 3, 255];
+        painting.add_discs([((-9.0, 1.0), color), ((f64::NAN, 1.0), color)], 2.0);
+        painting.add_discs([((1.5, 1.5), color)], 0.0);
+        assert_eq!(painting.into_pixels(), [0; 64]);
+        Painting::new(0, 3).add_discs([((0.5, 0.5), color)], 2.0);
     }
 
     #[test]
