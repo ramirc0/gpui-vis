@@ -53,3 +53,8 @@ pub use series::{Series, XValue};
 pub use stroke::Stroke;
 pub use theme::Theme;
 pub use xy_chart::XyChart;
+
+/// Compiles the code blocks of the README.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+struct Readme;

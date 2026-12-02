@@ -32,11 +32,12 @@ let element = chart(move |frame| {
 
 ```rust
 use gpui::Styled;
-use gpui_vis::{Curve, Series, XyChart};
+use gpui_vis::{Curve, Series, XyChart, jiff};
 
-// stock: a list of days, each with a `jiff::Timestamp` and a closing price.
+let day = |date: &str, close: f64| (date.parse::<jiff::Timestamp>().expect("a timestamp"), close);
+let stock = [day("2024-01-02T00:00:00Z", 185.6), day("2024-01-03T00:00:00Z", 184.3)];
 let element = XyChart::new()
-    .series(Series::area("Close", stock.iter().map(|day| (day.date, day.close))).curve(Curve::MonotoneX))
+    .series(Series::area("Close", stock).curve(Curve::MonotoneX))
     .y_title("Close")
     .size_full();
 ```
@@ -71,19 +72,19 @@ gpui-vis = { path = "../gpui-vis/crates/gpui-vis" }
 ### Executing program
 
 * Open the gallery window. Each page's source is in `crates/gallery/src/examples/`.
-```
+```sh
 just gallery
 ```
 * Render every gallery page to `shots/*.png` without a display.
-```
+```sh
 just shots
 ```
 * Format, lint, build the docs and run the tests.
-```
+```sh
 just check
 ```
 * Read the API docs.
-```
+```sh
 cargo doc --no-deps -p gpui-vis --open
 ```
 
