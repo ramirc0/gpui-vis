@@ -44,9 +44,7 @@ impl Frame<'_> {
     ) {
         let scale = scale.clone();
         self.on_wheel(move |wheel, window, cx| {
-            let mut zoom = Transform::IDENTITY.scaled_about(wheel.at, wheel.factor);
-            zoom.x += wheel.pan;
-            listener(&zoom.rescale_x(&scale), window, cx);
+            listener(&wheel.zoomed.rescale_x(&scale), window, cx);
         });
     }
 
@@ -81,8 +79,7 @@ impl Frame<'_> {
     ) {
         let scale = scale.clone();
         self.on_wheel(move |wheel, window, cx| {
-            let zoom = Transform::IDENTITY.scaled_about(wheel.at, wheel.factor);
-            listener(&zoom.rescale_y(&scale), window, cx);
+            listener(&wheel.zoomed.rescale_y(&scale), window, cx);
         });
     }
 
@@ -122,8 +119,13 @@ impl Frame<'_> {
         self.on_wheel({
             let listener = listener.clone();
             move |wheel, window, cx| {
-                let mut next = transform.scaled_about(wheel.at, wheel.factor);
-                next.x += wheel.pan;
+                // The wheel's change applies on top of the transform the frame was drawn with.
+                let Transform { scale, x, y } = wheel.zoomed;
+                let next = Transform {
+                    scale: scale * transform.scale,
+                    x: scale * transform.x + x,
+                    y: scale * transform.y + y,
+                };
                 listener(&next, window, cx);
             }
         });

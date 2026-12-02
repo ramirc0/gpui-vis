@@ -1,5 +1,6 @@
 //! What the pointer does over a frame, and who is told.
 
+use gpui_vis_layout::zoom::Transform;
 use std::rc::Rc;
 
 use gpui::{App, Window};
@@ -28,14 +29,13 @@ pub struct Drag {
     pub ended: bool,
 }
 
-/// One step of a wheel or a pinch.
+/// The zoom of a wheel or a pinch.
 pub(crate) struct Wheel {
-    /// The pointer's position in the listening frame.
-    pub(crate) at: Point,
-    /// How much to enlarge by. Above one zooms in.
-    pub(crate) factor: f64,
-    /// How far a sideways scroll moves the content to the right, in pixels.
-    pub(crate) pan: f64,
+    /// Every step since the frame was drawn, as one change, in the listening
+    /// frame's coordinates. A fast wheel sends several steps before the next
+    /// frame, and a listener that started each from the frame's state would
+    /// keep only the last.
+    pub(crate) zoomed: Transform,
 }
 
 /// A frame's interest in one kind of event.

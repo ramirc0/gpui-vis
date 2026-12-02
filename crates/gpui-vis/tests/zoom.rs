@@ -3,8 +3,8 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    Context, IntoElement, Modifiers, MouseButton, ParentElement, PinchEvent, Render, ScrollDelta,
-    ScrollEvent, Styled, TestAppContext, VisualTestContext, Window, div, point, px,
+    Context, InputEvent, IntoElement, Modifiers, MouseButton, ParentElement, PinchEvent, Render,
+    ScrollDelta, ScrollEvent, Styled, TestAppContext, VisualTestContext, Window, div, point, px,
 };
 use gpui_vis::{Margin, chart, scale, zoom::Transform};
 
@@ -92,6 +92,70 @@ fn scrolling_up_zooms_in_about_the_pointer(cx: &mut TestAppContext) {
     );
     assert_eq!(seen.borrow().x_domains.last(), Some(&(0.0, 50.0)));
     assert_eq!(seen.borrow().y_domains.last(), Some(&(45.0, 90.0)));
+}
+
+/// Sends scroll steps at the middle of the plot with no frame drawn between them, as a fast wheel does.
+fn scroll_within_one_frame(cx: &mut VisualTestContext, steps: &[ScrollDelta]) {
+    cx.update(|window, cx| {
+        for delta in steps {
+            let step = ScrollEvent {
+                position: point(px(MIDDLE.0), px(MIDDLE.1)),
+                delta: *delta,
+                ..Default::default()
+            };
+            window.dispatch_event(step.to_platform_input(), cx);
+        }
+    });
+}
+
+#[gpui::test]
+fn steps_that_arrive_within_one_frame_add_up(cx: &mut TestAppContext) {
+    let (seen, cx) = host(cx);
+    let twice = ScrollDelta::Pixels(point(px(0.), px(500.)));
+    scroll_within_one_frame(cx, &[twice, twice, twice]);
+    assert_eq!(
+        seen.borrow().x_domains,
+        [(25.0, 75.0), (37.5, 62.5), (43.75, 56.25)]
+    );
+    assert_eq!(seen.borrow().y_domains.last(), Some(&(39.375, 50.625)));
+    let last = *seen.borrow().transforms.last().expect("three steps");
+    // The plot's middle is (180, 135). It stays put under eight times the scale.
+    assert_eq!(last.scale, 8.0);
+    assert_eq!(
+        last.apply(
+            Transform {
+                scale: 1.0,
+                x: 10.0,
+                y: 20.0
+            }
+            .invert((180.0, 135.0))
+        )
+        .x,
+        180.0
+    );
+}
+
+#[gpui::test]
+fn a_fast_wheel_zooms_as_far_as_its_notches_say(cx: &mut TestAppContext) {
+    let (seen, cx) = host(cx);
+    // Forty notches of three lines each, all before the next frame.
+    let notch = ScrollDelta::Lines(point(0., 3.));
+    scroll_within_one_frame(cx, &[notch; 40]);
+    let (low, high) = *seen.borrow().x_domains.last().expect("forty steps");
+    let expected = 100.0 / (0.002 * 20.0 * 3.0 * 40.0f64).exp2();
+    assert!(
+        ((high - low) - expected).abs() < 1e-9 * expected,
+        "{low} to {high}"
+    );
+    assert!(((low + high) / 2.0 - 50.0).abs() < 1e-9);
+}
+
+#[gpui::test]
+fn sideways_steps_within_one_frame_add_up(cx: &mut TestAppContext) {
+    let (seen, cx) = host(cx);
+    let aside = ScrollDelta::Pixels(point(px(36.), px(0.)));
+    scroll_within_one_frame(cx, &[aside, aside]);
+    assert_eq!(seen.borrow().x_domains, [(-10.0, 90.0), (-20.0, 80.0)]);
 }
 
 #[gpui::test]

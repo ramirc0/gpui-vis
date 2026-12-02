@@ -20,6 +20,7 @@ use crate::{
     frame::{Outlines, Recording, Tooltip},
     gesture::{Listener, Listeners, Wheel},
     raster::Discarded,
+    zoom::Transform,
 };
 
 /// The distance between a tooltip and its point, along each axis.
@@ -434,26 +435,30 @@ fn track_presses(
 
 /// Reports scrolling and pinching over the chart as zoom steps, and keeps them from a scrolling parent.
 fn track_wheel(hitbox: &Hitbox, wheels: Rc<[Listener<Wheel>]>, window: &mut Window) {
-    let report = |wheels: &[Listener<Wheel>],
-                  hitbox: &Hitbox,
-                  position: gpui::Point<Pixels>,
-                  factor: f64,
-                  pan: f64,
-                  window: &mut Window,
-                  cx: &mut App| {
+    // What each listener has been told since this frame, so that a step adds to the ones before it.
+    let zoomed = Rc::new(RefCell::new(vec![Transform::IDENTITY; wheels.len()]));
+    let view = window.current_view();
+    let report = move |wheels: &[Listener<Wheel>],
+                       hitbox: &Hitbox,
+                       position: gpui::Point<Pixels>,
+                       factor: f64,
+                       pan: f64,
+                       window: &mut Window,
+                       cx: &mut App| {
         let at = local(position, hitbox.bounds);
-        for wheel in wheels.iter().filter(|wheel| wheel.area.contains(at)) {
-            let step = Wheel {
-                at: at - wheel.offset,
-                factor,
-                pan,
-            };
-            (wheel.handler)(&step, window, cx);
+        let mut zoomed = zoomed.borrow_mut();
+        let listening = wheels.iter().zip(zoomed.iter_mut());
+        for (wheel, zoomed) in listening.filter(|(wheel, _)| wheel.area.contains(at)) {
+            *zoomed = zoomed.scaled_about(at - wheel.offset, factor);
+            zoomed.x += pan;
+            (wheel.handler)(&Wheel { zoomed: *zoomed }, window, cx);
             cx.stop_propagation();
+            // A listener may turn a step down and draw nothing. The steps must still start over.
+            cx.notify(view);
         }
     };
     window.on_mouse_event({
-        let (hitbox, wheels) = (hitbox.clone(), wheels.clone());
+        let (hitbox, wheels, report) = (hitbox.clone(), wheels.clone(), report.clone());
         move |event: &ScrollEvent, phase, window, cx| {
             if phase.bubble() && hitbox.should_handle_scroll(window) {
                 let delta = event.delta.pixel_delta(px(WHEEL_LINE));
