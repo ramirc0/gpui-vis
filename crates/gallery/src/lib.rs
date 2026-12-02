@@ -195,6 +195,31 @@ pub fn examples() -> Vec<Example> {
             pointer: Pointer::Hover(480.0, 130.0),
         },
         Example {
+            name: "sankey",
+            open: examples::sankey::open,
+            pointer: Pointer::Hover(346.0, 100.0),
+        },
+        Example {
+            name: "chord",
+            open: examples::chord::open,
+            pointer: Pointer::Hover(598.0, 240.0),
+        },
+        Example {
+            name: "heatmap",
+            open: examples::heatmap::open,
+            pointer: Pointer::Hover(300.0, 200.0),
+        },
+        Example {
+            name: "box-violin",
+            open: examples::box_violin::open,
+            pointer: Pointer::Hover(400.0, 200.0),
+        },
+        Example {
+            name: "network",
+            open: examples::network::open,
+            pointer: Pointer::Hover(410.0, 270.0),
+        },
+        Example {
             name: "legend",
             open: examples::legend::open,
             pointer: Pointer::Away,

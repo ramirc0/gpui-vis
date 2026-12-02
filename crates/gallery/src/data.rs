@@ -392,3 +392,100 @@ pub fn flare() -> Rc<Package> {
     }
     Rc::new(flare)
 }
+
+/// Named nodes and the flows between them.
+pub struct Flows {
+    /// The name of each node.
+    pub names: Vec<&'static str>,
+    /// Each flow as `(source, target, amount)`, with nodes as indices into `names`.
+    pub links: Vec<(usize, usize, f64)>,
+}
+
+/// Returns a forecast of the United Kingdom's energy flows in 2050, in terawatt hours.
+///
+/// The data comes from d3-sankey's tests.
+pub fn energy() -> Rc<Flows> {
+    let mut flows = Flows {
+        names: Vec::new(),
+        links: Vec::new(),
+    };
+    for line in include_str!("data/energy.csv").lines().skip(1) {
+        let mut columns = line.split(',');
+        let (Some(source), Some(target), Some(amount)) =
+            (columns.next(), columns.next(), columns.next())
+        else {
+            continue;
+        };
+        let mut node = |name: &'static str| {
+            let known = flows.names.iter().position(|&known| known == name);
+            known.unwrap_or_else(|| {
+                flows.names.push(name);
+                flows.names.len() - 1
+            })
+        };
+        let link = (node(source), node(target), amount.parse().unwrap_or(0.0));
+        flows.links.push(link);
+    }
+    Rc::new(flows)
+}
+
+/// The districts in [`COMMUTES`], in order.
+pub const DISTRICTS: [&str; 5] = ["Harbor", "Old Town", "Uptown", "Eastside", "Hills"];
+
+/// Invented daily commutes between five districts, in thousands. A row is where people live and a column where they work.
+pub const COMMUTES: [[f64; 5]; 5] = [
+    [12.0, 9.5, 4.0, 2.5, 0.5],
+    [6.0, 18.0, 7.5, 3.0, 1.0],
+    [3.5, 11.0, 9.0, 4.5, 2.0],
+    [5.0, 8.5, 6.0, 7.0, 0.5],
+    [1.5, 6.5, 5.5, 1.0, 2.0],
+];
+
+/// People who know each other.
+pub struct Acquaintances {
+    /// Each person's name and place, with both coordinates between 0 and 1.
+    pub people: Vec<(&'static str, (f64, f64))>,
+    /// Each pair of people who know each other, as indices into `people`.
+    pub ties: Vec<(usize, usize)>,
+}
+
+/// Returns an invented group of acquaintances in three circles of friends.
+pub fn acquaintances() -> Acquaintances {
+    Acquaintances {
+        people: vec![
+            ("Ada", (0.18, 0.30)),
+            ("Ben", (0.08, 0.58)),
+            ("Cleo", (0.27, 0.66)),
+            ("Dev", (0.36, 0.40)),
+            ("Eli", (0.52, 0.18)),
+            ("Fay", (0.66, 0.34)),
+            ("Gus", (0.50, 0.56)),
+            ("Hana", (0.74, 0.12)),
+            ("Ivo", (0.84, 0.52)),
+            ("Jun", (0.68, 0.74)),
+            ("Kit", (0.92, 0.80)),
+            ("Lena", (0.42, 0.88)),
+        ],
+        ties: vec![
+            (0, 1),
+            (0, 2),
+            (0, 3),
+            (1, 2),
+            (2, 3),
+            (3, 4),
+            (3, 6),
+            (4, 5),
+            (4, 7),
+            (5, 6),
+            (5, 7),
+            (5, 8),
+            (6, 9),
+            (6, 11),
+            (8, 9),
+            (8, 10),
+            (9, 10),
+            (9, 11),
+            (2, 11),
+        ],
+    }
+}
