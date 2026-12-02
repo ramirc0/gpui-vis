@@ -16,7 +16,7 @@ use crate::{
     Drag, Stroke, Theme,
     gesture::{Listener, Listeners, Wheel},
     path_cache::{Outline, PathCache},
-    raster::{Cells, Painting, Raster, Scratch, bgra},
+    raster::{Cells, Painting, Ramp, Raster, Scratch, bgra},
 };
 
 /// The outlines a chart keeps between frames. A path that GPUI cannot build is kept as `None`.
@@ -541,37 +541,37 @@ impl<'a> Frame<'a> {
         self.rasterized(painting)
     }
 
-    /// Returns an image of `cells` stretched over `over`, a rectangle in this frame's coordinates.
+    /// Returns an image of `cells`, colored by `ramp`, stretched over `over`, a rectangle in this frame's coordinates.
     ///
     /// The image is as large as this frame and as fine as the window's
     /// pixels, as with [`Frame::rasterized_dots`]. The top row of `cells` is
     /// at the top of `over`. Where cells are smaller than a pixel, the pixel
-    /// shows their mean color. Outside `over` the image is clear. Making the
-    /// image takes time in step with the frame's pixels or the cells in view,
-    /// whichever are more. Drawing it does not depend on either.
+    /// shows their mean, or what [`Cells::aggregated`] chose. Outside `over`
+    /// and in a cell without a number the image is clear. Making the image
+    /// takes time in step with the frame's pixels, for a grid of any size.
     ///
     /// # Examples
     ///
     /// ```no_run
     /// use std::{cell::RefCell, rc::Rc};
     ///
-    /// use gpui_vis::{Raster, Rect, chart, palette, raster::{Cells, bgra}};
+    /// use gpui_vis::{Raster, Rect, chart, palette, raster::{Cells, ramp}};
     ///
-    /// let side = 1024;
-    /// let value = |cell: usize| ((cell % side) as f64 / 90.0).sin() * ((cell / side) as f64 / 70.0).cos();
-    /// let color = |cell: usize| bgra(palette::viridis(0.5 + 0.5 * value(cell)));
-    /// let cells = Cells::new(side, (0..side * side).map(color));
+    /// let side = 4096;
+    /// let value = |cell: usize| ((cell % side) as f32 / 90.0).sin() * ((cell / side) as f32 / 70.0).cos();
+    /// let cells = Cells::new(side, (0..side * side).map(value));
+    /// let colors = ramp((-1.0, 1.0), palette::viridis);
     /// let kept: Rc<RefCell<Option<Raster>>> = Rc::default();
     /// let element = chart(move |frame| {
     ///     let whole = Rect::new(0.0, 0.0, frame.width(), frame.height());
     ///     let raster = kept
     ///         .borrow_mut()
-    ///         .get_or_insert_with(|| frame.rasterized_cells(&cells, whole))
+    ///         .get_or_insert_with(|| frame.rasterized_cells(&cells, whole, &colors))
     ///         .clone();
     ///     frame.draw(&raster);
     /// });
     /// ```
-    pub fn rasterized_cells(&mut self, cells: &Cells, over: Rect) -> Raster {
+    pub fn rasterized_cells(&mut self, cells: &Cells, over: Rect, ramp: &Ramp) -> Raster {
         let scale = f64::from(self.window.scale_factor());
         let (origin, size) = (self.area.origin(), self.area.size());
         let pixels = |length: f64| {
@@ -582,7 +582,7 @@ impl<'a> Frame<'a> {
             }
         };
         let over = (over.abs() - origin.to_vec2()).scale_from_origin(scale);
-        self.rasterized(cells.painted(pixels(size.width), pixels(size.height), over))
+        self.rasterized(cells.painted(pixels(size.width), pixels(size.height), over, ramp))
     }
 
     /// Strokes the outline of `shape`.
@@ -1440,8 +1440,10 @@ mod tests {
         let mut scale = 0.0;
         let recording = record(cx, |frame| {
             scale = frame.window.scale_factor();
-            let cells = Cells::new(2, [red(), gpui::blue(), gpui::blue(), red()].map(bgra));
-            let raster = frame.rasterized_cells(&cells, Rect::new(100.0, 0.0, 200.0, 100.0));
+            let cells = Cells::new(2, [0.0, 1.0, 1.0, 0.0]);
+            let colors = Ramp::new((0.0, 1.0), [red(), gpui::blue()].map(bgra));
+            let over = Rect::new(100.0, 0.0, 200.0, 100.0);
+            let raster = frame.rasterized_cells(&cells, over, &colors);
             frame.draw(&raster);
             frame.draw(raster.stretched_over(Rect::new(-50.0, 20.0, 350.0, 220.0)));
         });

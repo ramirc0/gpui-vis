@@ -1,13 +1,13 @@
 //! Marks painted as one image, for charts with more marks than pixels.
 //!
 //! [`Coverage`] counts the dots over each pixel, [`Painting`] gives each dot a color and [`Cells`]
-//! holds a grid of colors. Each ends as the pixels of a [`Painting`], which may be made on any
+//! holds a grid of numbers, colored through a [`Ramp`]. Each ends as the pixels of a [`Painting`], which may be made on any
 //! thread. [`Frame::rasterized`] turns a painting into a [`Raster`], the image a chart draws.
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use gpui::{App, Global, Hsla, RenderImage, Rgba};
-pub use gpui_vis_layout::raster::{Cells, Coverage, Painting};
+pub use gpui_vis_layout::raster::{Aggregate, Cells, Coverage, Painting, Ramp};
 use image::{Frame as ImageFrame, RgbaImage};
 use kurbo::{Rect, Size};
 
@@ -158,6 +158,26 @@ pub fn bgra(color: Hsla) -> [u8; 4] {
     let byte = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() as u8;
     let color = Rgba::from(color);
     [byte(color.b), byte(color.g), byte(color.r), byte(color.a)]
+}
+
+/// Returns a [`Ramp`] of 256 colors that runs `color` from the first number of `domain` to the second.
+///
+/// `color` takes a number from 0 to 1, as the ramps of [`palette`](crate::palette) do.
+///
+/// # Examples
+///
+/// ```
+/// use gpui_vis::{palette, raster::{bgra, ramp}};
+///
+/// let heat = ramp((0.0, 50.0), palette::magma);
+/// assert_eq!(heat.color(0.0), bgra(palette::magma(0.0)));
+/// assert_eq!(heat.color(50.0), bgra(palette::magma(1.0)));
+/// ```
+pub fn ramp(domain: (f32, f32), color: impl Fn(f64) -> Hsla) -> Ramp {
+    Ramp::new(
+        domain,
+        (0..=255).map(|step| bgra(color(f64::from(step) / 255.0))),
+    )
 }
 
 #[cfg(test)]

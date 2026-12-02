@@ -3,7 +3,7 @@
 //! A scatter plot of a million dots costs the same to paint as an image of
 //! the plot. [`Coverage`] counts how many dots lie over each pixel, and the
 //! caller colors the cells and paints them as one image. [`Painting`] gives
-//! each dot a color of its own, and [`Cells`] holds a grid of colors. All of
+//! each dot a color of its own, and [`Cells`] holds a grid of numbers. All of
 //! them end as a `Painting`, the pixels of the image. None touches the
 //! window, so a chart can make its pixels on another thread.
 
@@ -21,6 +21,8 @@ const MOST_THREADS: usize = 8;
 const STEPS_PER_CELL: isize = 4;
 /// A disc to paint: the left and top cells of its square, the place of its center in its cell, and what it carries.
 type Stamp<T> = (i32, i32, u8, T);
+/// The longer side of the coarsest copy of a grid of cells. A view never needs fewer cells than this.
+const SMALLEST_LEVEL: usize = 64;
 /// The fewest pixels that are worth more than one thread.
 const PIXELS_PER_THREAD: usize = 100_000;
 /// How finely a cell's coverage is told apart. Discs add sixteenths.
@@ -441,56 +443,265 @@ impl Painting {
     }
 }
 
-/// A grid of colored cells, such as a heatmap, kept ready to become pixels.
-///
-/// A chart with a million cells cannot draw a rectangle each. It makes a
-/// `Cells` once and paints it anew, at the size of the plot, whenever the
-/// view changes. A clone shares the colors.
+/// The colors of a range of numbers, sampled into a table.
 ///
 /// A color is four bytes, as in [`Painting`].
 ///
 /// # Examples
 ///
 /// ```
-/// use gpui_vis_layout::raster::Cells;
+/// use gpui_vis_layout::raster::Ramp;
+///
+/// let ramp = Ramp::new((0.0, 10.0), [[0, 0, 0, 255], [100, 100, 100, 255], [200, 200, 200, 255]]);
+/// assert_eq!(ramp.color(5.0), [100, 100, 100, 255]);
+/// assert_eq!(ramp.color(99.0), [200, 200, 200, 255]);
+/// assert_eq!(ramp.color(f32::NAN), [0, 0, 0, 0]);
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ramp {
+    low: f32,
+    /// The number of colors past the first per unit of value.
+    steps_per_unit: f32,
+    colors: Vec<[u8; 4]>,
+}
+
+impl Ramp {
+    /// Returns a ramp that spreads `colors` evenly from the first number of `domain` to the second.
+    ///
+    /// A ramp sampled at 256 colors is as smooth as a screen shows. Without
+    /// colors every number is clear.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::Ramp;
+    ///
+    /// let grays = (0..=255).map(|shade| [shade, shade, shade, 255]);
+    /// let ramp = Ramp::new((-1.0, 1.0), grays);
+    /// assert_eq!(ramp.color(-1.0), [0, 0, 0, 255]);
+    /// assert_eq!(ramp.color(1.0), [255, 255, 255, 255]);
+    /// ```
+    pub fn new(domain: (f32, f32), colors: impl IntoIterator<Item = [u8; 4]>) -> Self {
+        let colors: Vec<[u8; 4]> = colors.into_iter().collect();
+        let span = domain.1 - domain.0;
+        let steps = colors.len().saturating_sub(1) as f32;
+        Self {
+            low: domain.0,
+            steps_per_unit: if span == 0.0 { 0.0 } else { steps / span },
+            colors,
+        }
+    }
+
+    /// Returns the color of `value`: that of the nearer end outside the domain, and clear for NaN.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::Ramp;
+    ///
+    /// let ramp = Ramp::new((0.0, 1.0), [[9, 9, 9, 255], [200, 0, 0, 255]]);
+    /// assert_eq!(ramp.color(0.2), [9, 9, 9, 255]);
+    /// assert_eq!(ramp.color(0.8), [200, 0, 0, 255]);
+    /// assert_eq!(ramp.color(-4.0), [9, 9, 9, 255]);
+    /// ```
+    pub fn color(&self, value: f32) -> [u8; 4] {
+        if value.is_nan() || self.colors.is_empty() {
+            return [0; 4];
+        }
+        let step = ((value - self.low) * self.steps_per_unit + 0.5).max(0.0) as usize;
+        self.colors[step.min(self.colors.len() - 1)]
+    }
+}
+
+/// How the numbers of several cells become the number of one pixel.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Aggregate {
+    /// Their mean. A lone high cell among low ones fades at a distance.
+    #[default]
+    Mean,
+    /// The greatest. A lone high cell stays visible however far the view is.
+    Max,
+    /// The least.
+    Min,
+}
+
+impl Aggregate {
+    /// Returns the number that stands for `values`. NaN values are left out, and no values give NaN.
+    fn of(self, values: impl Iterator<Item = f32>) -> f32 {
+        let known = values.filter(|value| !value.is_nan());
+        match self {
+            Self::Mean => {
+                let (sum, count) = known.fold((0.0f64, 0u32), |(sum, count), value| {
+                    (sum + f64::from(value), count + 1)
+                });
+                if count == 0 {
+                    f32::NAN
+                } else {
+                    (sum / f64::from(count)) as f32
+                }
+            }
+            Self::Max => known.fold(f32::NAN, f32::max),
+            Self::Min => known.fold(f32::NAN, f32::min),
+        }
+    }
+}
+
+/// A grid of numbers, such as a heatmap, kept ready to become pixels at any zoom.
+///
+/// A chart with millions of cells cannot draw a rectangle each. It makes a
+/// `Cells` once and paints it anew, at the size of the plot, whenever the
+/// view changes. Under the grid lie coarser copies of it, each half as
+/// large along its longer side or along both, so a view from afar reads
+/// about one number per pixel and not every cell. A clone shares the numbers.
+///
+/// # Examples
+///
+/// ```
+/// use gpui_vis_layout::raster::{Cells, Ramp};
 /// use kurbo::Rect;
 ///
-/// let (dark, light) = ([0, 0, 0, 255], [255, 255, 255, 255]);
-/// let cells = Cells::new(2, [dark, light, light, dark]);
+/// let grays = Ramp::new((0.0, 255.0), (0..=255).map(|shade| [shade, shade, shade, 255]));
+/// let cells = Cells::new(2, [0.0, 255.0, 255.0, 0.0]);
 /// assert_eq!((cells.columns(), cells.rows()), (2, 2));
-/// let pixels = cells.painted(4, 4, Rect::new(0.0, 0.0, 4.0, 4.0)).into_pixels();
+/// let pixels = cells.painted(4, 4, Rect::new(0.0, 0.0, 4.0, 4.0), &grays).into_pixels();
+/// let (dark, light) = ([0, 0, 0, 255], [255, 255, 255, 255]);
 /// assert_eq!(pixels[..16], [dark, dark, light, light].concat());
 /// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cells {
+    aggregate: Aggregate,
+    /// The grid itself, then each coarser copy made from the one before.
+    levels: Vec<Level>,
+}
+
+/// A grid of numbers in which each stands for `across` by `down` cells of the finest grid.
+#[derive(Clone, Debug, PartialEq)]
+struct Level {
     columns: usize,
     rows: usize,
+    across: usize,
+    down: usize,
     /// Row by row, the top row first.
-    colors: Arc<[[u8; 4]]>,
+    values: Arc<Vec<f32>>,
+}
+
+impl Level {
+    /// Returns the copy half as large along the longer side, or along both when the sides are alike.
+    fn halved(&self, aggregate: Aggregate) -> Self {
+        let (wide, tall) = (self.columns >= 2 * self.rows, self.rows >= 2 * self.columns);
+        let (by_x, by_y) = (if tall { 1 } else { 2 }, if wide { 1 } else { 2 });
+        let (columns, rows) = (self.columns.div_ceil(by_x), self.rows.div_ceil(by_y));
+        let mut values = vec![0.0; columns * rows];
+        let rows_per_thread = (pixels_per_thread(columns * rows) / columns.max(1)).max(1);
+        thread::scope(|scope| {
+            let bands = values.chunks_mut((columns * rows_per_thread).max(1));
+            for (band, into) in bands.enumerate() {
+                let mut fill = move || {
+                    for (line, row) in into
+                        .chunks_mut(columns.max(1))
+                        .zip(band * rows_per_thread..)
+                    {
+                        let from_rows = by_y * row..(by_y * row + by_y).min(self.rows);
+                        for (column, value) in line.iter_mut().enumerate() {
+                            let from_columns =
+                                by_x * column..(by_x * column + by_x).min(self.columns);
+                            *value = self.aggregated(aggregate, from_columns, from_rows.clone());
+                        }
+                    }
+                };
+                if rows_per_thread >= rows {
+                    fill();
+                } else {
+                    scope.spawn(fill);
+                }
+            }
+        });
+        Self {
+            columns,
+            rows,
+            across: self.across * by_x,
+            down: self.down * by_y,
+            values: Arc::new(values),
+        }
+    }
+
+    /// Returns the number that stands for the cells in `columns` and `rows`, or NaN for none.
+    fn aggregated(&self, aggregate: Aggregate, columns: Range<usize>, rows: Range<usize>) -> f32 {
+        if columns.len() == 1 && rows.len() == 1 {
+            return self.values[rows.start * self.columns + columns.start];
+        }
+        let cells = rows.flat_map(|row| {
+            let start = row * self.columns;
+            self.values[start + columns.start..start + columns.end]
+                .iter()
+                .copied()
+        });
+        aggregate.of(cells)
+    }
 }
 
 impl Cells {
-    /// Returns a grid of `columns` cells per row, filled row by row from `colors`, the top row first.
+    /// Returns a grid of `columns` cells per row, filled row by row from `values`, the top row first.
     ///
-    /// Colors past the last full row are left out. Zero columns give an empty grid.
+    /// Values past the last full row are left out. Zero columns give an
+    /// empty grid. A NaN is a missing cell, which is painted clear. Cells
+    /// that share a pixel show their mean, see [`Cells::aggregated`].
     ///
     /// # Examples
     ///
     /// ```
     /// use gpui_vis_layout::raster::Cells;
     ///
-    /// let cells = Cells::new(2, [[255, 0, 0, 255]; 5]);
+    /// let cells = Cells::new(2, [1.0, 2.0, 3.0, 4.0, 5.0]);
     /// assert_eq!((cells.columns(), cells.rows()), (2, 2));
+    /// assert_eq!(cells.value(1, 1), 4.0);
     /// ```
-    pub fn new(columns: usize, colors: impl IntoIterator<Item = [u8; 4]>) -> Self {
-        let mut colors: Vec<[u8; 4]> = colors.into_iter().collect();
-        let rows = colors.len().checked_div(columns).unwrap_or(0);
-        colors.truncate(columns * rows);
-        Self {
+    pub fn new(columns: usize, values: impl IntoIterator<Item = f32>) -> Self {
+        let mut values: Vec<f32> = values.into_iter().collect();
+        let rows = values.len().checked_div(columns).unwrap_or(0);
+        values.truncate(columns * rows);
+        let finest = Level {
             columns,
             rows,
-            colors: colors.into(),
+            across: 1,
+            down: 1,
+            values: Arc::new(values),
+        };
+        Self::over(finest, Aggregate::Mean)
+    }
+
+    /// Returns the grid with the cells of a pixel standing as `aggregate` says.
+    ///
+    /// The coarser copies are made again, which reads every cell once.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::{Aggregate, Cells, Ramp};
+    /// use kurbo::Rect;
+    ///
+    /// let grays = Ramp::new((0.0, 255.0), (0..=255).map(|shade| [shade, shade, shade, 255]));
+    /// let one_pixel = Rect::new(0.0, 0.0, 1.0, 1.0);
+    /// let cells = Cells::new(2, [0.0, 0.0, 0.0, 200.0]);
+    /// assert_eq!(cells.painted(1, 1, one_pixel, &grays).into_pixels()[0], 50);
+    /// let highest = cells.aggregated(Aggregate::Max);
+    /// assert_eq!(highest.painted(1, 1, one_pixel, &grays).into_pixels()[0], 200);
+    /// ```
+    pub fn aggregated(mut self, aggregate: Aggregate) -> Self {
+        Self::over(self.levels.swap_remove(0), aggregate)
+    }
+
+    /// Returns the grid `finest` with its coarser copies.
+    fn over(finest: Level, aggregate: Aggregate) -> Self {
+        let mut levels = vec![finest];
+        while let Some(last) = levels
+            .last()
+            .filter(|last| last.columns.max(last.rows) > SMALLEST_LEVEL)
+        {
+            let coarser = last.halved(aggregate);
+            levels.push(coarser);
         }
+        Self { aggregate, levels }
     }
 
     /// Returns the number of columns.
@@ -500,10 +711,10 @@ impl Cells {
     /// ```
     /// use gpui_vis_layout::raster::Cells;
     ///
-    /// assert_eq!(Cells::new(4, [[0; 4]; 12]).columns(), 4);
+    /// assert_eq!(Cells::new(4, [0.0; 12]).columns(), 4);
     /// ```
     pub fn columns(&self) -> usize {
-        self.columns
+        self.levels[0].columns
     }
 
     /// Returns the number of rows.
@@ -513,48 +724,96 @@ impl Cells {
     /// ```
     /// use gpui_vis_layout::raster::Cells;
     ///
-    /// assert_eq!(Cells::new(4, [[0; 4]; 12]).rows(), 3);
+    /// assert_eq!(Cells::new(4, [0.0; 12]).rows(), 3);
     /// ```
     pub fn rows(&self) -> usize {
-        self.rows
+        self.levels[0].rows
     }
 
-    /// Returns `columns` by `rows` pixels that show the grid stretched over `over`.
+    /// Returns the number in the cell at `column` and `row`, counted from the top left.
     ///
-    /// `over` is in pixels of the result, and the top row of cells is at its
-    /// top. A pixel takes the mean color of the cells it touches, so cells
-    /// smaller than a pixel blend and larger ones keep a sharp edge. A pixel
-    /// outside `over` is clear. The time taken follows the pixels or the
-    /// cells in view, whichever are more.
+    /// # Panics
+    ///
+    /// Panics if the cell is outside the grid.
     ///
     /// # Examples
     ///
     /// ```
     /// use gpui_vis_layout::raster::Cells;
+    ///
+    /// let cells = Cells::new(3, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    /// assert_eq!(cells.value(2, 0), 3.0);
+    /// assert_eq!(cells.value(0, 1), 4.0);
+    /// ```
+    pub fn value(&self, column: usize, row: usize) -> f32 {
+        assert!(
+            column < self.columns(),
+            "column {column} of {}",
+            self.columns()
+        );
+        self.levels[0].values[row * self.columns() + column]
+    }
+
+    /// Returns `columns` by `rows` pixels that show the grid stretched over `over`, colored by `ramp`.
+    ///
+    /// `over` is in pixels of the result, and the top row of cells is at its
+    /// top. A pixel that several cells share shows their mean, or what
+    /// [`Cells::aggregated`] chose, so small cells blend and large ones keep
+    /// a sharp edge. A pixel outside `over` is clear. The time taken follows
+    /// the number of pixels, however many cells there are.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::{Cells, Ramp};
     /// use kurbo::Rect;
     ///
-    /// let cells = Cells::new(2, [[0, 0, 0, 255], [255, 255, 255, 255]]);
-    /// let small = cells.painted(1, 1, Rect::new(0.0, 0.0, 1.0, 1.0)).into_pixels();
+    /// let grays = Ramp::new((0.0, 255.0), (0..=255).map(|shade| [shade, shade, shade, 255]));
+    /// let cells = Cells::new(2, [0.0, 255.0]);
+    /// let small = cells.painted(1, 1, Rect::new(0.0, 0.0, 1.0, 1.0), &grays).into_pixels();
     /// assert_eq!(small, [128, 128, 128, 255]);
-    /// let aside = cells.painted(4, 1, Rect::new(2.0, 0.0, 4.0, 1.0)).into_pixels();
+    /// let aside = cells.painted(4, 1, Rect::new(2.0, 0.0, 4.0, 1.0), &grays).into_pixels();
     /// assert_eq!(aside[..8], [0; 8]);
     /// ```
-    pub fn painted(&self, columns: usize, rows: usize, over: Rect) -> Painting {
+    pub fn painted(&self, columns: usize, rows: usize, over: Rect, ramp: &Ramp) -> Painting {
         let over = over.abs();
-        let across = touched(columns, over.x0, over.width(), self.columns);
-        let down = touched(rows, over.y0, over.height(), self.rows);
+        // The coarsest copy whose cells are no larger than a pixel on either axis.
+        let cells_per_pixel = |cells: usize, length: f64| (cells as f64 / length).max(1.0);
+        let (across, down) = (
+            cells_per_pixel(self.columns(), over.width()),
+            cells_per_pixel(self.rows(), over.height()),
+        );
+        let fits = |level: &&Level| level.across as f64 <= across && level.down as f64 <= down;
+        let level = self.levels.iter().rfind(fits).unwrap_or(&self.levels[0]);
+        // A coarser copy's last cells may reach past the grid, by less than one of them.
+        let reach = |count: usize, per: usize, of: usize| (count * per) as f64 / of.max(1) as f64;
+        let touched_across = touched(
+            columns,
+            over.x0,
+            over.width() * reach(level.columns, level.across, self.columns()),
+            level.columns,
+        );
+        let touched_down = touched(
+            rows,
+            over.y0,
+            over.height() * reach(level.rows, level.down, self.rows()),
+            level.rows,
+        );
         let mut pixels = vec![0; 4 * columns * rows];
         let rows_per_thread = (pixels_per_thread(columns * rows) / columns.max(1)).max(1);
         let bands = pixels.chunks_mut((4 * columns * rows_per_thread).max(1));
         thread::scope(|scope| {
-            let across = &across;
-            for (band, down) in bands.zip(down.chunks(rows_per_thread)) {
+            let across = &touched_across;
+            for (band, down) in bands.zip(touched_down.chunks(rows_per_thread)) {
                 let mut color = move || {
                     let lines = band.chunks_mut((4 * columns).max(1));
                     for (line, cell_rows) in lines.zip(down) {
                         let line = line.as_chunks_mut::<4>().0.iter_mut();
                         for (pixel, cell_columns) in line.zip(across) {
-                            *pixel = self.mean(cell_columns.clone(), cell_rows.clone());
+                            let (cell_columns, cell_rows) =
+                                (cell_columns.clone(), cell_rows.clone());
+                            let value = level.aggregated(self.aggregate, cell_columns, cell_rows);
+                            *pixel = ramp.color(value);
                         }
                     }
                 };
@@ -571,27 +830,6 @@ impl Cells {
             pixels,
             scaled: false,
         }
-    }
-
-    /// Returns the mean color of the cells in `columns` and `rows`, or a clear pixel for no cells.
-    fn mean(&self, columns: Range<usize>, rows: Range<usize>) -> [u8; 4] {
-        let count = (columns.len() * rows.len()) as u32;
-        if count == 1 {
-            return self.colors[rows.start * self.columns + columns.start];
-        }
-        if count == 0 {
-            return [0; 4];
-        }
-        let mut sums = [0u32; 4];
-        for row in rows {
-            let start = row * self.columns;
-            for color in &self.colors[start + columns.start..start + columns.end] {
-                for (sum, channel) in sums.iter_mut().zip(color) {
-                    *sum += u32::from(*channel);
-                }
-            }
-        }
-        sums.map(|sum| ((sum + count / 2) / count) as u8)
     }
 }
 
@@ -1002,72 +1240,162 @@ mod tests {
         assert_eq!(touched(2, f64::NAN, 4.0, 4), [0..0, 0..0]);
     }
 
+    fn grays() -> Ramp {
+        Ramp::new(
+            (0.0, 255.0),
+            (0..=255).map(|shade| [shade, shade, shade, 255]),
+        )
+    }
+
+    const DARK: [u8; 4] = [0, 0, 0, 255];
+    const LIGHT: [u8; 4] = [255, 255, 255, 255];
+
     #[test]
     fn large_cells_keep_their_color_and_small_ones_blend() {
-        let (dark, light) = ([0, 0, 0, 255], [255, 255, 255, 255]);
-        let cells = Cells::new(2, [dark, light, light, dark]);
+        let cells = Cells::new(2, [0.0, 255.0, 255.0, 0.0]);
 
         let large = cells
-            .painted(4, 4, Rect::new(0.0, 0.0, 4.0, 4.0))
+            .painted(4, 4, Rect::new(0.0, 0.0, 4.0, 4.0), &grays())
             .into_pixels();
-        assert_eq!(large[..16], [dark, dark, light, light].concat());
-        assert_eq!(large[48..], [light, light, dark, dark].concat());
+        assert_eq!(large[..16], [DARK, DARK, LIGHT, LIGHT].concat());
+        assert_eq!(large[48..], [LIGHT, LIGHT, DARK, DARK].concat());
 
         let small = cells
-            .painted(1, 1, Rect::new(0.0, 0.0, 1.0, 1.0))
+            .painted(1, 1, Rect::new(0.0, 0.0, 1.0, 1.0), &grays())
             .into_pixels();
         assert_eq!(small, [128, 128, 128, 255]);
 
         let aside = cells
-            .painted(4, 2, Rect::new(2.0, 0.0, 4.0, 2.0))
+            .painted(4, 2, Rect::new(2.0, 0.0, 4.0, 2.0), &grays())
             .into_pixels();
-        assert_eq!(aside[..16], [[0; 4], [0; 4], dark, light].concat());
-        assert_eq!(aside[16..], [[0; 4], [0; 4], light, dark].concat());
+        assert_eq!(aside[..16], [[0; 4], [0; 4], DARK, LIGHT].concat());
+        assert_eq!(aside[16..], [[0; 4], [0; 4], LIGHT, DARK].concat());
     }
 
     #[test]
     fn many_cells_on_several_threads_match_the_cells() {
         let side = 600;
-        let cells = Cells::new(
-            side,
-            (0..side * side).map(|cell| [0, (cell % 251) as u8, 0, 255]),
-        );
+        let cells = Cells::new(side, (0..side * side).map(|cell| (cell % 251) as f32));
         let whole = Rect::new(0.0, 0.0, side as f64, side as f64);
-        let pixels = cells.painted(side, side, whole).into_pixels();
+        let pixels = cells.painted(side, side, whole, &grays()).into_pixels();
         let shades = pixels.as_chunks::<4>().0.iter().enumerate();
         assert_eq!(pixels.len(), 4 * side * side);
         assert!(
             shades
                 .into_iter()
-                .all(|(cell, pixel)| *pixel == [0, (cell % 251) as u8, 0, 255])
+                .all(|(cell, pixel)| pixel[0] == (cell % 251) as u8)
         );
     }
 
     #[test]
-    fn colors_past_the_last_full_row_are_left_out() {
-        let cells = Cells::new(3, [[9; 4]; 8]);
-        assert_eq!(
-            (cells.columns(), cells.rows(), cells.colors.len()),
-            (3, 2, 6)
-        );
-        let none = Cells::new(0, [[9; 4]; 8]);
+    fn values_past_the_last_full_row_are_left_out() {
+        let cells = Cells::new(3, [9.0; 8]);
+        assert_eq!((cells.columns(), cells.rows()), (3, 2));
+        let none = Cells::new(0, [9.0; 8]);
         assert_eq!((none.columns(), none.rows()), (0, 0));
+        let unit = Rect::new(0.0, 0.0, 2.0, 1.0);
+        assert_eq!(none.painted(2, 1, unit, &grays()).into_pixels(), [0; 8]);
+    }
+
+    #[test]
+    fn a_missing_cell_is_clear_and_left_out_of_a_mean() {
+        let cells = Cells::new(2, [f32::NAN, 100.0, 200.0, f32::NAN]);
+        let each = cells
+            .painted(2, 2, Rect::new(0.0, 0.0, 2.0, 2.0), &grays())
+            .into_pixels();
+        assert_eq!(each[..8], [[0; 4], [100, 100, 100, 255]].concat());
+        let all = cells
+            .painted(1, 1, Rect::new(0.0, 0.0, 1.0, 1.0), &grays())
+            .into_pixels();
+        assert_eq!(all, [150, 150, 150, 255]);
+        let gone = Cells::new(1, [f32::NAN]);
         assert_eq!(
-            none.painted(2, 1, Rect::new(0.0, 0.0, 2.0, 1.0))
+            gone.painted(1, 1, Rect::new(0.0, 0.0, 1.0, 1.0), &grays())
                 .into_pixels(),
-            [0; 8]
+            [0; 4]
         );
     }
 
     #[test]
-    fn a_finished_painting_can_be_painted_on_again() {
-        let mut painting = Painting::new(9, 1);
-        painting.add_discs([((1.5, 0.5), [200, 100, 0, 255])], 1.0);
-        let mut again = painting.clone().finished();
-        let more = [((7.5, 0.5), [0, 0, 250, 255])];
-        painting.add_discs(more, 1.0);
-        again.add_discs(more, 1.0);
-        assert_eq!(again.into_pixels(), painting.into_pixels());
+    fn a_far_view_of_a_large_grid_shows_the_means_of_its_cells() {
+        // A ramp along x, the same in every row, so the mean of any block is known.
+        let (columns, rows) = (4096, 512);
+        let value = |cell: usize| (cell % columns) as f32 * 255.0 / (columns - 1) as f32;
+        let cells = Cells::new(columns, (0..columns * rows).map(value));
+        assert!(cells.levels.len() > 4);
+        let pixels = cells
+            .painted(64, 8, Rect::new(0.0, 0.0, 64.0, 8.0), &grays())
+            .into_pixels();
+        for (pixel, shade) in pixels.as_chunks::<4>().0.iter().enumerate() {
+            let middle = ((pixel % 64) as f32 + 0.5) / 64.0 * 255.0;
+            assert!(
+                (f32::from(shade[0]) - middle).abs() <= 2.5,
+                "pixel {pixel}: {}",
+                shade[0]
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_thin_grid_keeps_its_rows_while_its_columns_are_halved() {
+        // Two rows, dark over light, a hundred thousand columns wide.
+        let columns = 100_000;
+        let cells = Cells::new(
+            columns,
+            (0..2 * columns).map(|cell| if cell < columns { 0.0 } else { 255.0 }),
+        );
+        let coarse: Vec<(usize, usize)> = cells
+            .levels
+            .iter()
+            .map(|level| (level.columns, level.rows))
+            .collect();
+        assert_eq!(coarse[..3], [(100_000, 2), (50_000, 2), (25_000, 2)]);
+        assert!(coarse.iter().all(|(_, rows)| *rows == 2));
+        let pixels = cells
+            .painted(8, 4, Rect::new(0.0, 0.0, 8.0, 4.0), &grays())
+            .into_pixels();
+        assert_eq!(pixels[..4], DARK);
+        assert_eq!(pixels[4 * 8 * 3..][..4], LIGHT);
+    }
+
+    #[test]
+    fn the_greatest_or_the_least_cell_can_stand_for_a_pixel() {
+        let spike = |cell: usize| if cell == 70_000 { 255.0 } else { 10.0 };
+        let cells = Cells::new(512, (0..512 * 512).map(spike));
+        let far = Rect::new(0.0, 0.0, 4.0, 4.0);
+        let shades = |cells: &Cells| {
+            let pixels = cells.painted(4, 4, far, &grays()).into_pixels();
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|pixel| pixel[0])
+                .collect::<Vec<u8>>()
+        };
+        assert!(shades(&cells).iter().all(|shade| *shade <= 11));
+        let highest = cells.clone().aggregated(Aggregate::Max);
+        assert_eq!(
+            shades(&highest)
+                .iter()
+                .filter(|shade| **shade == 255)
+                .count(),
+            1
+        );
+        let lowest = cells.aggregated(Aggregate::Min);
+        assert!(shades(&lowest).iter().all(|shade| *shade == 10));
+    }
+
+    #[test]
+    fn a_ramp_takes_the_nearest_color_and_holds_its_ends() {
+        let ramp = Ramp::new((10.0, 20.0), [[1; 4], [2; 4], [3; 4]]);
+        assert_eq!(
+            [10.0, 12.4, 12.6, 15.0, 17.6, 20.0].map(|value| ramp.color(value)[0]),
+            [1, 1, 2, 2, 3, 3]
+        );
+        assert_eq!((ramp.color(-99.0), ramp.color(99.0)), ([1; 4], [3; 4]));
+        assert_eq!(ramp.color(f32::NAN), [0; 4]);
+        assert_eq!(Ramp::new((0.0, 1.0), []).color(0.5), [0; 4]);
+        assert_eq!(Ramp::new((5.0, 5.0), [[7; 4], [8; 4]]).color(5.0), [7; 4]);
     }
 
     #[test]
