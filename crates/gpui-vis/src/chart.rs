@@ -42,6 +42,10 @@ const TOOLTIP_WINDOW_MARGIN: f32 = 4.0;
 ///
 /// Charts built in a loop share one call site. Give each its own [`Chart::id`].
 ///
+/// A chart that reads [`Frame::pointer`] redraws its view on every pointer
+/// move. Put a chart with much data in a view of its own, so that the move
+/// redraws nothing else, and keep what is costly with [`Frame::kept`].
+///
 /// # Examples
 ///
 /// ```
