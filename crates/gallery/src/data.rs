@@ -273,20 +273,46 @@ pub fn roessler_attractor(count: usize) -> Rc<[(f64, f64)]> {
     points.into()
 }
 
-/// Returns a `side` by `side` grid of invented values from 0 to 1, row by row: broad waves with fine ripples.
-pub fn rippled_surface(side: usize) -> Rc<[f32]> {
-    let mut sequence = Sequence(11);
-    let unit = |index: usize| index as f64 / side as f64;
-    let mut value = |cell: usize| {
-        let (x, y) = (unit(cell % side), unit(cell / side));
+/// Returns a grid of `columns` by `rows` invented values from 0 to 1, row by row.
+///
+/// Broad waves and a ring of ripples show from afar. Finer waves, a few
+/// dozen cells long, show once the view closes in. The rows are made on
+/// several threads, because the benchmark grids hold up to hundreds of
+/// millions of cells.
+pub fn rippled_surface(columns: usize, rows: usize) -> Vec<f32> {
+    // A number from 0 to 1 that depends on the cell alone, so rows can be made apart.
+    let noise = |cell: u64| {
+        let mut mixed = cell.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((mixed ^ (mixed >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+    };
+    let value = move |column: usize, row: usize| {
+        let (x, y) = (column as f32 / columns as f32, row as f32 / rows as f32);
         let waves = (7.0 * x).sin() * (5.0 * y).cos() + 0.6 * (13.0 * (x + y)).sin();
         let distance = ((x - 0.62).powi(2) + (y - 0.4).powi(2)).sqrt();
         let ripples = 0.35 * (90.0 * distance).cos() * (-4.0 * distance).exp();
-        (waves + ripples + 0.12 * (sequence.next() - 0.5) + 1.6) / 3.3
+        let fine = 0.2 * (column as f32 / 37.0).sin() * (row as f32 / 11.0).cos();
+        let grain = 0.12 * (noise((row * columns + column) as u64) - 0.5);
+        ((waves + ripples + fine + grain + 1.8) / 3.7).clamp(0.0, 1.0)
     };
-    (0..side * side)
-        .map(|cell| value(cell).clamp(0.0, 1.0) as f32)
-        .collect()
+    let mut values = vec![0.0; columns * rows];
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let rows_per_thread = rows.div_ceil(threads.min(16)).max(1);
+    std::thread::scope(|scope| {
+        let bands = values.chunks_mut((columns * rows_per_thread).max(1));
+        for (band, cells) in bands.enumerate() {
+            scope.spawn(move || {
+                let first_row = band * rows_per_thread;
+                for (row, line) in cells.chunks_mut(columns.max(1)).enumerate() {
+                    for (column, cell) in line.iter_mut().enumerate() {
+                        *cell = value(column, first_row + row);
+                    }
+                }
+            });
+        }
+    });
+    values
 }
 
 /// Returns `count` invented points spread evenly over the unit square.

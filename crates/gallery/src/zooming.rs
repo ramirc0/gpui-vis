@@ -23,11 +23,13 @@ use crate::pace::logs;
 const DRAFT_MARGIN: f64 = 0.2;
 /// The pixels of a draft per pixel of the window, along one axis.
 const DRAFT_SHARPNESS: f64 = 0.5;
-/// How far the image of all the data may be magnified before it misleads. Past this, a dense
-/// region reads as a slab of color where the true picture is separate marks.
+/// How far the image of all the data may be magnified when marks have a fixed size. Past this,
+/// a dense region reads as a slab of color where the true picture is separate marks.
 pub const MOST_MAGNIFIED: f64 = 3.0;
 /// How far a full image may be magnified and stay on top. Past this a draft of the view is sharper.
 pub const MOST_GROWN: f64 = 2.0;
+/// How far two zooms may differ, as a share, and count as one scale for marks of a fixed size.
+const SAME_SCALE: f64 = 0.02;
 
 /// What an image is made for: a zoom, a plot size, the window's pixels per unit, and a quality.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -99,6 +101,9 @@ pub type Plot = ((f64, f64), f64);
 pub struct Refining<B> {
     /// What the last build was started for.
     aimed_at: Option<View>,
+    /// What the last finished build was for. The chart takes that build during the next frame,
+    /// after `render` has asked for the next one, so `render` must know of it from here.
+    landed: Option<View>,
     task: Option<Task<()>>,
     seen: Rc<Cell<Option<Plot>>>,
     built: Rc<RefCell<Option<B>>>,
@@ -108,6 +113,7 @@ impl<B> Default for Refining<B> {
     fn default() -> Self {
         Self {
             aimed_at: None,
+            landed: None,
             task: None,
             seen: Rc::default(),
             built: Rc::default(),
@@ -140,7 +146,7 @@ impl<B: Send + 'static> Refining<B> {
             scale_factor,
             draft: true,
         };
-        match shown {
+        match self.landed.or(shown) {
             Some(shown) if shown.shows_what(&draft) => shown.draft.then_some(View {
                 draft: false,
                 ..draft
@@ -182,6 +188,7 @@ impl<B: Send + 'static> Refining<B> {
             page.update(cx, |page, cx| {
                 let refining = field(page);
                 refining.built.replace(Some(built));
+                refining.landed = Some(view);
                 refining.task = None;
                 cx.notify();
             })
@@ -194,6 +201,7 @@ impl<B: Send + 'static> Refining<B> {
 ///
 /// `P` is what the page keeps with an image, such as the positions of its points.
 pub struct Shown<P> {
+    marks: Marks,
     /// The last full image. It stays on top where it reaches, so a pan
     /// changes the sharpness only of the strips it brings into view.
     full: Option<Image<P>>,
@@ -213,18 +221,34 @@ pub struct Image<P> {
     pub kept: P,
 }
 
-impl<P> Default for Shown<P> {
-    fn default() -> Self {
+/// How a page's marks answer to a zoom, which decides how long an image stays true.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Marks {
+    /// Marks keep their size on screen, as dots do. An image is true only at
+    /// the zoom it was made for: stretched, its dots are too large or too small.
+    Fixed,
+    /// Marks grow with the zoom, as the cells of a heatmap do. A stretched
+    /// image is true and only less sharp.
+    Scaling,
+}
+
+impl<P> Shown<P> {
+    /// Returns an empty set of images for a page with such marks.
+    pub fn of(marks: Marks) -> Self {
         Self {
+            marks,
             full: None,
             draft: None,
             whole: None,
             newest: None,
         }
     }
-}
 
-impl<P> Shown<P> {
+    /// Sets the image of all the data, for a page that makes one of its own.
+    pub fn over_all(&mut self, whole: Raster) {
+        self.whole = Some(whole);
+    }
+
     /// Returns whether no image has come yet.
     pub fn is_empty(&self) -> bool {
         self.newest.is_none()
@@ -238,7 +262,7 @@ impl<P> Shown<P> {
     /// Takes in an image made for `view`.
     pub fn take(&mut self, view: View, raster: Raster, kept: P) {
         self.newest = Some(view);
-        if view.zoom == Transform::IDENTITY && !view.draft {
+        if view.zoom == Transform::IDENTITY && !view.draft && self.whole.is_none() {
             self.whole = Some(raster.clone());
         }
         let image = Some(Image { view, raster, kept });
@@ -250,25 +274,35 @@ impl<P> Shown<P> {
     }
 
     /// Returns the image that shows what `view` shows, the full one before the draft.
-    pub fn of(&self, view: &View) -> Option<&Image<P>> {
+    pub fn image_of(&self, view: &View) -> Option<&Image<P>> {
         let images = [&self.full, &self.draft].into_iter().flatten();
         images.into_iter().find(|image| image.view.shows_what(view))
     }
 
     /// Draws the images into `plot` under `zoom`, each where its data lies.
     ///
-    /// The full image is on top unless it would be magnified past
-    /// [`MOST_GROWN`]. The draft shows where the full image does not reach,
-    /// and the image of all the data where neither does, up to
-    /// [`MOST_MAGNIFIED`]. No two overlap, so translucent marks keep their tone.
+    /// The full image is on top while it is true to the view, see [`Marks`].
+    /// The draft shows where the full image does not reach, and the image of
+    /// all the data where neither does. No two overlap, so translucent marks
+    /// keep their tone.
     pub fn draw(&self, plot: &mut Frame<'_>, zoom: Transform) {
         let size = (plot.width(), plot.height());
-        let sharp_enough = |image: &&Image<P>| zoom.scale / image.view.zoom.scale <= MOST_GROWN;
+        let on_top = |image: &&Image<P>| {
+            let grown = zoom.scale / image.view.zoom.scale;
+            match self.marks {
+                Marks::Fixed => (grown - 1.0).abs() <= SAME_SCALE,
+                Marks::Scaling => grown <= MOST_GROWN,
+            }
+        };
         let carried = |image: &Image<P>| (image.raster.clone(), image.view.carried_to(zoom, size));
         let mut layers: Vec<(Raster, Rect)> = Vec::new();
-        layers.extend(self.full.as_ref().filter(sharp_enough).map(carried));
+        layers.extend(self.full.as_ref().filter(on_top).map(carried));
         layers.extend(self.draft.as_ref().map(carried));
-        if let Some(whole) = self.whole.as_ref().filter(|_| zoom.scale <= MOST_MAGNIFIED) {
+        let most_magnified = match self.marks {
+            Marks::Fixed => MOST_MAGNIFIED,
+            Marks::Scaling => f64::INFINITY,
+        };
+        if let Some(whole) = self.whole.as_ref().filter(|_| zoom.scale <= most_magnified) {
             let all = Rect::from_points(zoom.apply((0.0, 0.0)), zoom.apply(size));
             layers.push((whole.clone(), all));
         }
@@ -390,6 +424,18 @@ mod tests {
         assert_eq!(refining.next(CLOSER, Some(elsewhere)), Some(draft));
         assert_eq!(refining.next(CLOSER, Some(draft)), Some(full));
         assert_eq!(refining.next(CLOSER, Some(full)), None);
+    }
+
+    #[test]
+    fn a_draft_that_has_landed_counts_before_the_chart_has_taken_it() {
+        let mut refining = Refining::<()>::default();
+        refining.seen().set(Some(((800.0, 400.0), 2.0)));
+        let (draft, full) = (view(CLOSER, true), view(CLOSER, false));
+        let elsewhere = view(Transform::IDENTITY, false);
+        refining.landed = Some(draft);
+        assert_eq!(refining.next(CLOSER, Some(elsewhere)), Some(full));
+        refining.landed = Some(full);
+        assert_eq!(refining.next(CLOSER, Some(elsewhere)), None);
     }
 
     #[test]

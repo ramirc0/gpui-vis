@@ -267,5 +267,10 @@ pub fn examples() -> Vec<Example> {
             open: examples::benchmark_heatmap::open,
             pointer: Pointer::Hover(560.0, 300.0),
         },
+        Example {
+            name: "benchmark-heatmap-wide",
+            open: examples::benchmark_heatmap::open_wide,
+            pointer: Pointer::Hover(560.0, 300.0),
+        },
     ]
 }

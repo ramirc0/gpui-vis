@@ -20,7 +20,7 @@ use gpui_vis::{
 
 use crate::{
     data::{clustered_points, roessler_attractor},
-    zooming::{Refining, Shown, View},
+    zooming::{Marks, Refining, Shown, View},
 };
 
 const MARGIN: Margin = Margin {
@@ -132,7 +132,7 @@ fn opened(make: fn() -> Data, cx: &mut App) -> AnyView {
         }),
         zoom: Transform::IDENTITY,
         refining: Refining::default(),
-        shown: Rc::default(),
+        shown: Rc::new(RefCell::new(Shown::of(Marks::Fixed))),
     })
     .into()
 }
@@ -252,7 +252,7 @@ impl Render for BenchmarkDotsExample {
             }
             shown.draw(&mut plot, zoom);
             plot.on_zoom(zoom, on_zoom);
-            let Some(points) = shown.of(&view).map(|image| &image.kept) else {
+            let Some(points) = shown.image_of(&view).map(|image| &image.kept) else {
                 return;
             };
             let hovered = plot
