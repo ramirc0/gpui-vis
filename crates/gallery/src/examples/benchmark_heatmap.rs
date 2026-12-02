@@ -7,7 +7,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use gpui::{AnyView, App, AppContext, Context, IntoElement, Render, Window};
 use gpui_vis::{
-    Margin, Raster, Rect, Stroke, axis, chart, palette,
+    Margin, Rect, Stroke, axis, chart, palette,
     raster::{Cells, Painting, bgra},
     scale,
     zoom::Transform,
@@ -15,7 +15,7 @@ use gpui_vis::{
 
 use crate::{
     data::rippled_surface,
-    zooming::{Refining, View, draw_carried},
+    zooming::{Refining, Shown, View},
 };
 
 const MARGIN: Margin = Margin {
@@ -33,10 +33,8 @@ struct BenchmarkHeatmapExample {
     cells: Cells,
     zoom: Transform,
     refining: Refining<Built>,
-    /// The image as last drawn, with the view it was made for.
-    drawn: Rc<RefCell<Option<(View, Raster)>>>,
-    /// An image of all the cells, for the parts of the plot that the last image does not reach.
-    whole: Rc<RefCell<Option<Raster>>>,
+    /// The images of the cells.
+    shown: Rc<RefCell<Shown<()>>>,
 }
 
 /// The view an image was made for and its pixels. It is made on any thread.
@@ -53,8 +51,7 @@ pub fn open(cx: &mut App) -> AnyView {
         values,
         zoom: Transform::IDENTITY,
         refining: Refining::default(),
-        drawn: Rc::default(),
-        whole: Rc::default(),
+        shown: Rc::default(),
     };
     cx.new(|_| example).into()
 }
@@ -83,15 +80,15 @@ fn painted(cells: &Cells, view: View) -> Built {
 impl Render for BenchmarkHeatmapExample {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (values, cells, zoom) = (self.values.clone(), self.cells.clone(), self.zoom);
-        let shown = self.drawn.borrow().as_ref().map(|(view, _)| *view);
-        if let Some(view) = self.refining.next(zoom, shown) {
+        let newest = self.shown.borrow().newest();
+        if let Some(view) = self.refining.next(zoom, newest) {
             let cells = cells.clone();
             let build = move || painted(&cells, view);
             self.refining
                 .aim(view, cx, |page| &mut page.refining, build);
         }
         let (seen, built) = (self.refining.seen(), self.refining.built());
-        let (drawn, whole) = (self.drawn.clone(), self.whole.clone());
+        let shown = self.shown.clone();
         let on_zoom = cx.listener(|this, next: &Transform, _, cx| {
             if (0.5..=400.0).contains(&next.scale) {
                 this.zoom = *next;
@@ -111,26 +108,16 @@ impl Render for BenchmarkHeatmapExample {
             let (x, y) = scales(zoom, size);
 
             // The first frame has nothing to stretch, so it waits for its image.
-            let first = || drawn.borrow().is_none().then(|| painted(&cells, view));
+            let mut shown = shown.borrow_mut();
+            let first = || shown.is_empty().then(|| painted(&cells, view));
             if let Some((made, painting)) = built.take().or_else(first) {
-                let raster = plot.rasterized(painting);
-                let unzoomed = View {
-                    zoom: Transform::IDENTITY,
-                    ..view
-                };
-                if made == unzoomed {
-                    whole.replace(Some(raster.clone()));
-                }
-                drawn.replace(Some((made, raster)));
+                shown.take(made, plot.rasterized(painting), ());
             }
-            let Some((made, raster)) = drawn.borrow().clone() else {
-                return;
-            };
-            draw_carried(&mut plot, &raster, &made, zoom, whole.borrow().as_ref());
+            shown.draw(&mut plot, zoom);
             plot.draw(axis::bottom(&x).title("Column"));
             plot.draw(axis::left(&y).title("Row"));
 
-            let current = made.shows_what(&view);
+            let current = shown.of(&view).is_some();
             let hovered = plot.pointer().filter(|_| current).and_then(|pointer| {
                 let (column, row) = (x.invert(pointer.x).floor(), y.invert(pointer.y).floor());
                 let inside = (0.0..side).contains(&column) && (0.0..side).contains(&row);

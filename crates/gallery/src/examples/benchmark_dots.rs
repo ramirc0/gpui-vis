@@ -10,7 +10,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use gpui::{AnyView, App, AppContext, Context, IntoElement, Render, Task, Window};
 use gpui_vis::{
-    Circle, Label, Margin, Point, PointGrid, Raster, Rect, Theme, axis, chart, grid, nearest_point,
+    Circle, Label, Margin, Point, PointGrid, Rect, Theme, axis, chart, grid, nearest_point,
     palette,
     raster::{Coverage, Painting, bgra},
     scale,
@@ -20,7 +20,7 @@ use gpui_vis::{
 
 use crate::{
     data::{clustered_points, roessler_attractor},
-    zooming::{Refining, View, draw_carried},
+    zooming::{Refining, Shown, View},
 };
 
 const MARGIN: Margin = Margin {
@@ -37,10 +37,8 @@ struct BenchmarkDotsExample {
     _making: Task<()>,
     zoom: Transform,
     refining: Refining<Built>,
-    /// The dots as last drawn.
-    drawn: Rc<RefCell<Option<Drawn>>>,
-    /// An image of all the dots, for the parts of the plot that the last image does not reach.
-    whole: Rc<RefCell<Option<Raster>>>,
+    /// The images of the dots, each with the points it shows.
+    shown: Rc<RefCell<Shown<InView>>>,
 }
 
 /// What an image is made from. A clone shares the points.
@@ -72,14 +70,6 @@ struct InView {
     indices: Vec<usize>,
     /// Where each lies in the plot.
     dots: Vec<Point>,
-}
-
-/// The dots as last drawn.
-#[derive(Clone)]
-struct Drawn {
-    view: View,
-    points: Rc<InView>,
-    raster: Raster,
 }
 
 /// Opens the page with two loose clusters.
@@ -142,8 +132,7 @@ fn opened(make: fn() -> Data, cx: &mut App) -> AnyView {
         }),
         zoom: Transform::IDENTITY,
         refining: Refining::default(),
-        drawn: Rc::default(),
-        whole: Rc::default(),
+        shown: Rc::default(),
     })
     .into()
 }
@@ -219,14 +208,14 @@ fn radius(zoom: Transform) -> f64 {
 impl Render for BenchmarkDotsExample {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (data, zoom) = (self.data.clone(), self.zoom);
-        let shown = self.drawn.borrow().as_ref().map(|drawn| drawn.view);
-        if let (Some(data), Some(view)) = (data.clone(), self.refining.next(zoom, shown)) {
+        let newest = self.shown.borrow().newest();
+        if let (Some(data), Some(view)) = (data.clone(), self.refining.next(zoom, newest)) {
             let build = move || data.painted(view);
             self.refining
                 .aim(view, cx, |page| &mut page.refining, build);
         }
         let (seen, built) = (self.refining.seen(), self.refining.built());
-        let (drawn, whole) = (self.drawn.clone(), self.whole.clone());
+        let shown = self.shown.clone();
         let on_zoom = cx.listener(|this, next: &Transform, _, cx| {
             if (0.5..=400.0).contains(&next.scale) {
                 this.zoom = *next;
@@ -256,36 +245,16 @@ impl Render for BenchmarkDotsExample {
             plot.draw(axis::left(&y));
 
             // The first frame has nothing to stretch, so it waits for its image.
-            let first = || drawn.borrow().is_none().then(|| data.painted(view));
+            let mut shown = shown.borrow_mut();
+            let first = || shown.is_empty().then(|| data.painted(view));
             if let Some((made, points, painting)) = built.take().or_else(first) {
-                let raster = plot.rasterized(painting);
-                if made
-                    == (View {
-                        zoom: Transform::IDENTITY,
-                        ..view
-                    })
-                {
-                    whole.replace(Some(raster.clone()));
-                }
-                drawn.replace(Some(Drawn {
-                    view: made,
-                    points: Rc::new(points),
-                    raster,
-                }));
+                shown.take(made, plot.rasterized(painting), points);
             }
-            let Some(Drawn {
-                view: made,
-                points,
-                raster,
-            }) = drawn.borrow().clone()
-            else {
+            shown.draw(&mut plot, zoom);
+            plot.on_zoom(zoom, on_zoom);
+            let Some(points) = shown.of(&view).map(|image| &image.kept) else {
                 return;
             };
-            draw_carried(&mut plot, &raster, &made, zoom, whole.borrow().as_ref());
-            plot.on_zoom(zoom, on_zoom);
-            if !made.shows_what(&view) {
-                return;
-            }
             let hovered = plot
                 .pointer()
                 .and_then(|pointer| nearest_point(&points.dots, pointer, 40.0))

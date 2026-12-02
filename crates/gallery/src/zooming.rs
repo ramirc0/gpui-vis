@@ -5,6 +5,8 @@
 //! draws what it has in the meantime: the last image, stretched to where its
 //! data now lies. While the view moves, the images are drafts, which are quick
 //! to make and reach past the plot. A view that has stopped gets a full image.
+//! [`Shown`] layers them: the last full image stays on top, so a pan changes
+//! the sharpness only of the strips it brings into view.
 
 use std::{
     cell::{Cell, RefCell},
@@ -24,6 +26,8 @@ const DRAFT_SHARPNESS: f64 = 0.5;
 /// How far the image of all the data may be magnified before it misleads. Past this, a dense
 /// region reads as a slab of color where the true picture is separate marks.
 pub const MOST_MAGNIFIED: f64 = 3.0;
+/// How far a full image may be magnified and stay on top. Past this a draft of the view is sharper.
+pub const MOST_GROWN: f64 = 2.0;
 
 /// What an image is made for: a zoom, a plot size, the window's pixels per unit, and a quality.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -186,49 +190,124 @@ impl<B: Send + 'static> Refining<B> {
     }
 }
 
-/// Draws `raster`, made for `made`, where its data lies in `plot` under `zoom`.
+/// What a page has to draw: its last full image, its last draft, and an image of all the data.
 ///
-/// The parts of the plot that the image does not reach show `whole`, an image
-/// of all the data that filled the plot without zoom. Past [`MOST_MAGNIFIED`]
-/// they stay bare.
-pub fn draw_carried(
-    plot: &mut Frame<'_>,
-    raster: &Raster,
-    made: &View,
-    zoom: Transform,
-    whole: Option<&Raster>,
-) {
-    let size = (plot.width(), plot.height());
-    let covered = made.carried_to(zoom, size);
-    if let Some(whole) = whole.filter(|_| zoom.scale <= MOST_MAGNIFIED) {
-        let all = Rect::from_points(zoom.apply((0.0, 0.0)), zoom.apply(size));
-        for strip in bare(size, covered) {
-            let margin = Margin {
-                top: strip.y0,
-                right: size.0 - strip.x1,
-                bottom: size.1 - strip.y1,
-                left: strip.x0,
-            };
-            let mut part = plot.inset(margin);
-            part.clipped()
-                .draw(whole.stretched_over(all - strip.origin().to_vec2()));
-        }
-    }
-    plot.clipped().draw(raster.stretched_over(covered));
+/// `P` is what the page keeps with an image, such as the positions of its points.
+pub struct Shown<P> {
+    /// The last full image. It stays on top where it reaches, so a pan
+    /// changes the sharpness only of the strips it brings into view.
+    full: Option<Image<P>>,
+    draft: Option<Image<P>>,
+    /// The first full image without zoom, which spans all the data.
+    whole: Option<Raster>,
+    /// The view of the image that came last, for [`Refining::next`].
+    newest: Option<View>,
 }
 
-/// Returns the parts of a plot of `size` that `covered` leaves bare, as up to four rectangles.
-pub fn bare(size: (f64, f64), covered: Rect) -> Vec<Rect> {
-    let plot = Rect::new(0.0, 0.0, size.0, size.1);
-    let covered = covered.intersect(plot);
+/// An image, the view it was made for, and what the page keeps with it.
+pub struct Image<P> {
+    /// The view the image was made for.
+    pub view: View,
+    raster: Raster,
+    /// What the page keeps with the image.
+    pub kept: P,
+}
+
+impl<P> Default for Shown<P> {
+    fn default() -> Self {
+        Self {
+            full: None,
+            draft: None,
+            whole: None,
+            newest: None,
+        }
+    }
+}
+
+impl<P> Shown<P> {
+    /// Returns whether no image has come yet.
+    pub fn is_empty(&self) -> bool {
+        self.newest.is_none()
+    }
+
+    /// Returns the view of the image that came last.
+    pub fn newest(&self) -> Option<View> {
+        self.newest
+    }
+
+    /// Takes in an image made for `view`.
+    pub fn take(&mut self, view: View, raster: Raster, kept: P) {
+        self.newest = Some(view);
+        if view.zoom == Transform::IDENTITY && !view.draft {
+            self.whole = Some(raster.clone());
+        }
+        let image = Some(Image { view, raster, kept });
+        if view.draft {
+            self.draft = image;
+        } else {
+            self.full = image;
+        }
+    }
+
+    /// Returns the image that shows what `view` shows, the full one before the draft.
+    pub fn of(&self, view: &View) -> Option<&Image<P>> {
+        let images = [&self.full, &self.draft].into_iter().flatten();
+        images.into_iter().find(|image| image.view.shows_what(view))
+    }
+
+    /// Draws the images into `plot` under `zoom`, each where its data lies.
+    ///
+    /// The full image is on top unless it would be magnified past
+    /// [`MOST_GROWN`]. The draft shows where the full image does not reach,
+    /// and the image of all the data where neither does, up to
+    /// [`MOST_MAGNIFIED`]. No two overlap, so translucent marks keep their tone.
+    pub fn draw(&self, plot: &mut Frame<'_>, zoom: Transform) {
+        let size = (plot.width(), plot.height());
+        let sharp_enough = |image: &&Image<P>| zoom.scale / image.view.zoom.scale <= MOST_GROWN;
+        let carried = |image: &Image<P>| (image.raster.clone(), image.view.carried_to(zoom, size));
+        let mut layers: Vec<(Raster, Rect)> = Vec::new();
+        layers.extend(self.full.as_ref().filter(sharp_enough).map(carried));
+        layers.extend(self.draft.as_ref().map(carried));
+        if let Some(whole) = self.whole.as_ref().filter(|_| zoom.scale <= MOST_MAGNIFIED) {
+            let all = Rect::from_points(zoom.apply((0.0, 0.0)), zoom.apply(size));
+            layers.push((whole.clone(), all));
+        }
+        draw_layers(plot, Rect::new(0.0, 0.0, size.0, size.1), &layers);
+    }
+}
+
+/// Draws the first of `layers` inside `area` of `plot`, and the others in what it leaves bare there.
+///
+/// Each layer is an image and the rectangle it is stretched over, in the plot's coordinates.
+fn draw_layers(plot: &mut Frame<'_>, area: Rect, layers: &[(Raster, Rect)]) {
+    let Some(((raster, over), below)) = layers.split_first() else {
+        return;
+    };
+    let margin = Margin {
+        top: area.y0,
+        right: plot.width() - area.x1,
+        bottom: plot.height() - area.y1,
+        left: area.x0,
+    };
+    let mut part = plot.inset(margin);
+    part.clipped()
+        .draw(raster.stretched_over(*over - area.origin().to_vec2()));
+    for strip in bare(area, *over) {
+        draw_layers(plot, strip, below);
+    }
+}
+
+/// Returns the parts of `area` that `covered` leaves bare, as up to four rectangles.
+pub fn bare(area: Rect, covered: Rect) -> Vec<Rect> {
+    let covered = covered.intersect(area);
     if covered.area() <= 0.0 {
-        return vec![plot];
+        return vec![area];
     }
     let strips = [
-        Rect::new(0.0, 0.0, size.0, covered.y0),
-        Rect::new(0.0, covered.y1, size.0, size.1),
-        Rect::new(0.0, covered.y0, covered.x0, covered.y1),
-        Rect::new(covered.x1, covered.y0, size.0, covered.y1),
+        Rect::new(area.x0, area.y0, area.x1, covered.y0),
+        Rect::new(area.x0, covered.y1, area.x1, area.y1),
+        Rect::new(area.x0, covered.y0, covered.x0, covered.y1),
+        Rect::new(covered.x1, covered.y0, area.x1, covered.y1),
     ];
     strips
         .into_iter()
@@ -314,10 +393,10 @@ mod tests {
     }
 
     #[test]
-    fn the_bare_parts_and_the_covered_one_make_up_the_plot() {
-        let size = (800.0, 400.0);
+    fn the_bare_parts_and_the_covered_one_make_up_the_area() {
+        let area = Rect::new(0.0, 0.0, 800.0, 400.0);
         let covered = Rect::new(100.0, -50.0, 600.0, 300.0);
-        let strips = bare(size, covered);
+        let strips = bare(area, covered);
         assert_eq!(
             strips,
             [
@@ -326,17 +405,27 @@ mod tests {
                 Rect::new(600.0, 0.0, 800.0, 300.0),
             ]
         );
-        let area: f64 = strips.iter().map(Rect::area).sum();
-        assert_eq!(area + 500.0 * 300.0, 800.0 * 400.0);
+        let bare_area: f64 = strips.iter().map(Rect::area).sum();
+        assert_eq!(bare_area + 500.0 * 300.0, 800.0 * 400.0);
     }
 
     #[test]
-    fn a_plot_that_is_covered_has_no_bare_part_and_one_that_is_missed_is_all_bare() {
+    fn an_area_away_from_the_origin_keeps_its_place() {
+        let area = Rect::new(600.0, 0.0, 800.0, 300.0);
+        let strips = bare(area, Rect::new(500.0, 100.0, 700.0, 500.0));
         assert_eq!(
-            bare((800.0, 400.0), Rect::new(-10.0, -10.0, 900.0, 500.0)),
-            []
+            strips,
+            [
+                Rect::new(600.0, 0.0, 800.0, 100.0),
+                Rect::new(700.0, 100.0, 800.0, 300.0),
+            ]
         );
-        let missed = bare((800.0, 400.0), Rect::new(900.0, 0.0, 1200.0, 400.0));
-        assert_eq!(missed, [Rect::new(0.0, 0.0, 800.0, 400.0)]);
+    }
+
+    #[test]
+    fn an_area_that_is_covered_has_no_bare_part_and_one_that_is_missed_is_all_bare() {
+        let area = Rect::new(0.0, 0.0, 800.0, 400.0);
+        assert_eq!(bare(area, Rect::new(-10.0, -10.0, 900.0, 500.0)), []);
+        assert_eq!(bare(area, Rect::new(900.0, 0.0, 1200.0, 400.0)), [area]);
     }
 }
