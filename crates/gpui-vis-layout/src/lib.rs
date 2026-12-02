@@ -8,6 +8,7 @@ pub mod delaunay;
 pub mod format;
 pub mod hierarchy;
 mod javascript;
+pub mod lasso;
 mod lcg;
 pub mod raster;
 pub mod sankey;

@@ -21,10 +21,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Zoom transforms and a one-dimensional brush. `zoom::Transform` can stop at a scale limit and at the content's edges. `zoom::PlaneZoom` has a scale per axis.
   - `raster::Coverage`, `raster::Painting` and `raster::Cells`, which make the pixels of dots and of grids of cells without a window. `Cells` holds numbers with coarser copies of itself, so a grid of hundreds of millions of cells paints in the time its pixels take. `raster::Ramp` colors it, and `raster::Aggregate` picks the mean, the greatest or the least of the cells in a pixel. `raster::Dots` holds points sorted by y, which `Coverage::add_dots` and `Painting::add_dots` paint for any view on several threads. `raster::Levels` adds coarser stand-ins where points crowd, so that `add_levels` paints twenty million points in the time of one million.
   - A word cloud of rectangles after d3-cloud.
+  - `lasso::Lasso`, a polygon drawn around marks. It tells whether a point is inside and finds the points it holds through a `PointGrid`.
 - `gpui-vis`, the GPUI components.
   - `chart`, an element that draws through a `Frame` in a closure.
   - Axes, grids, labels, legends, tooltips and annotations.
   - `Frame::kept`, which keeps a value such as a layout or a path until its key changes, so a redraw for the pointer does not compute it again.
+  - `Frame::on_lasso`, which draws a lasso along a drag and reports it, to select marks by drawing around them.
   - Click, drag, zoom and brush gestures. `Frame::on_zoom_along` zooms and pans one axis or both, so a scroll over an axis can act on that axis alone.
   - Color palettes and ramps, with light and dark themes.
   - Rasters, for charts with more marks than pixels: `Frame::rasterized_dots`, `Frame::rasterized_colored_dots` and `Frame::rasterized_cells` draw any number of dots or cells as one image, a `Raster`.
