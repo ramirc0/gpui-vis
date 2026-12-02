@@ -145,6 +145,45 @@ impl Transform {
         from.scaled_about(held, scale / from.scale)
     }
 
+    /// Returns this transform moved so that a frame of `size` shows nothing from outside the unzoomed frame.
+    ///
+    /// The unzoomed frame holds all the content: what [`Transform::IDENTITY`]
+    /// shows. An edge of the view that would pass an edge of the content
+    /// stops there, on each axis by itself. So a zoom out near the left
+    /// edge keeps that edge and opens to the right and along y, until the
+    /// whole content fills the frame. A scale below 1 becomes 1.
+    ///
+    /// Use it after [`Transform::limited`], which cuts the scale to a range.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::zoom::Transform;
+    ///
+    /// let size = (800.0, 400.0);
+    /// // Zoomed in twice and dragged past the content's left and top edges.
+    /// let dragged = Transform { scale: 2.0, x: 150.0, y: 30.0 };
+    /// assert_eq!(dragged.within(size), Transform { scale: 2.0, x: 0.0, y: 0.0 });
+    /// // The right and bottom edges stop the view as well.
+    /// let far = Transform { scale: 2.0, x: -5000.0, y: -5000.0 };
+    /// assert_eq!(far.within(size), Transform { scale: 2.0, x: -800.0, y: -400.0 });
+    /// // Zoomed out past everything, the view is the whole content.
+    /// let out = Transform { scale: 0.4, x: 300.0, y: 100.0 };
+    /// assert_eq!(out.within(size), Transform::IDENTITY);
+    /// ```
+    #[must_use]
+    pub fn within(self, size: impl Into<kurbo::Size>) -> Self {
+        let size = size.into();
+        let scale = self.scale.max(1.0);
+        // The content spans `shift` to `shift + scale * length` on screen, and must cover 0 to `length`.
+        let held = |shift: f64, length: f64| shift.clamp(length * (1.0 - scale), 0.0);
+        Self {
+            scale,
+            x: held(self.x, size.width),
+            y: held(self.y, size.height),
+        }
+    }
+
     /// Returns where the transform puts `point`.
     ///
     /// # Examples
@@ -270,5 +309,45 @@ mod tests {
             ..from
         };
         assert_eq!(panned.limited(from, 0.5, 16.0), panned);
+    }
+
+    #[test]
+    fn a_zoom_out_near_an_edge_keeps_that_edge_and_opens_the_other_way() {
+        let size = (800.0, 400.0);
+        // Four times in, looking at the content's left edge and its vertical middle.
+        let mut view = Transform {
+            scale: 4.0,
+            x: 0.0,
+            y: -600.0,
+        };
+        let pointer = Point::new(600.0, 200.0);
+        let mut steps = 0;
+        while view.scale > 1.0 {
+            let next = view
+                .scaled_about(pointer, 0.8)
+                .limited(view, 1.0, 100.0)
+                .within(size);
+            // The left edge of the content never leaves the left edge of the frame.
+            assert_eq!(next.x, 0.0, "step {steps}");
+            assert!(next.y <= 0.0 && next.y >= 400.0 * (1.0 - next.scale));
+            assert!(next.scale < view.scale);
+            (view, steps) = (next, steps + 1);
+        }
+        assert_eq!(view, Transform::IDENTITY);
+        assert!(steps > 3);
+    }
+
+    #[test]
+    fn a_view_inside_the_content_is_left_alone() {
+        let inside = Transform {
+            scale: 3.0,
+            x: -700.0,
+            y: -250.0,
+        };
+        assert_eq!(inside.within((800.0, 400.0)), inside);
+        assert_eq!(
+            Transform::IDENTITY.within((800.0, 400.0)),
+            Transform::IDENTITY
+        );
     }
 }
