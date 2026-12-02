@@ -9,6 +9,7 @@ pub mod format;
 pub mod hierarchy;
 mod javascript;
 mod lcg;
+pub mod raster;
 pub mod sankey;
 pub mod scale;
 pub mod search;
