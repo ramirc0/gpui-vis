@@ -389,6 +389,53 @@ impl<'a> Frame<'a> {
         }
     }
 
+    /// Returns how many pixels of the window one unit of this frame spans, such as 2 on a HiDPI screen.
+    ///
+    /// A chart that makes its own pixels for [`Frame::rasterized`] sizes them by it.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{chart, raster::Painting};
+    ///
+    /// let element = chart(|frame| {
+    ///     let scale = frame.scale_factor();
+    ///     let side = |length: f64| (length * scale).ceil() as usize;
+    ///     let painting = Painting::new(side(frame.width()), side(frame.height()));
+    ///     let raster = frame.rasterized(painting);
+    ///     frame.draw(&raster);
+    /// });
+    /// ```
+    pub fn scale_factor(&self) -> f64 {
+        f64::from(self.window.scale_factor())
+    }
+
+    /// Returns `painting` as an image that covers this frame when drawn.
+    ///
+    /// The painting's colors are blue, green, red and opacity, as
+    /// [`raster::bgra`](crate::raster::bgra) gives them. It is sharpest with
+    /// the frame's size times [`Frame::scale_factor`] in pixels. A painting
+    /// may be made on another thread, so a chart with millions of marks can
+    /// keep drawing its last image while the next one is made.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{chart, raster::{Coverage, bgra}};
+    ///
+    /// let element = chart(|frame| {
+    ///     let scale = frame.scale_factor();
+    ///     let (columns, rows) = ((frame.width() * scale) as usize, (frame.height() * scale) as usize);
+    ///     let mut coverage = Coverage::new(columns, rows);
+    ///     coverage.add_discs([(20.0 * scale, 30.0 * scale)], 3.0 * scale);
+    ///     let raster = frame.rasterized(coverage.painted(bgra(gpui::blue())));
+    ///     frame.draw(&raster);
+    /// });
+    /// ```
+    pub fn rasterized(&mut self, painting: Painting) -> Raster {
+        Raster::of_painting(painting, self.area.size(), self.cx)
+    }
+
     /// Returns an image of a disc of `radius` about each center, filled with `fill`.
     ///
     /// The image is as large as this frame and as fine as the window's
@@ -438,7 +485,7 @@ impl<'a> Frame<'a> {
         let in_cells = |center: Point| ((center - origin) * scale).to_point();
         let centers = centers.into_iter().map(|center| in_cells(center.into()));
         coverage.add_discs(centers, radius * scale);
-        let raster = Raster::of_dots(&coverage, fill, size, self.cx);
+        let raster = self.rasterized(coverage.painted(bgra(fill)));
         self.cx.set_global(Scratch(coverage));
         raster
     }
@@ -491,7 +538,7 @@ impl<'a> Frame<'a> {
             .into_iter()
             .map(|(center, color)| (in_pixels(center.into()), bgra(color)));
         painting.add_discs(dots, radius * scale);
-        Raster::of_painting(painting, size, self.cx)
+        self.rasterized(painting)
     }
 
     /// Returns an image of `cells` stretched over `over`, a rectangle in this frame's coordinates.
@@ -508,11 +555,12 @@ impl<'a> Frame<'a> {
     /// ```no_run
     /// use std::{cell::RefCell, rc::Rc};
     ///
-    /// use gpui_vis::{Raster, Rect, chart, palette, raster::Cells};
+    /// use gpui_vis::{Raster, Rect, chart, palette, raster::{Cells, bgra}};
     ///
     /// let side = 1024;
     /// let value = |cell: usize| ((cell % side) as f64 / 90.0).sin() * ((cell / side) as f64 / 70.0).cos();
-    /// let cells = Cells::new(side, (0..side * side).map(|cell| palette::viridis(0.5 + 0.5 * value(cell))));
+    /// let color = |cell: usize| bgra(palette::viridis(0.5 + 0.5 * value(cell)));
+    /// let cells = Cells::new(side, (0..side * side).map(color));
     /// let kept: Rc<RefCell<Option<Raster>>> = Rc::default();
     /// let element = chart(move |frame| {
     ///     let whole = Rect::new(0.0, 0.0, frame.width(), frame.height());
@@ -534,8 +582,7 @@ impl<'a> Frame<'a> {
             }
         };
         let over = (over.abs() - origin.to_vec2()).scale_from_origin(scale);
-        let image = (pixels(size.width), pixels(size.height));
-        Raster::of_cells(cells, image, over, size, self.cx)
+        self.rasterized(cells.painted(pixels(size.width), pixels(size.height), over))
     }
 
     /// Strokes the outline of `shape`.
@@ -1393,7 +1440,7 @@ mod tests {
         let mut scale = 0.0;
         let recording = record(cx, |frame| {
             scale = frame.window.scale_factor();
-            let cells = Cells::new(2, [red(), gpui::blue(), gpui::blue(), red()]);
+            let cells = Cells::new(2, [red(), gpui::blue(), gpui::blue(), red()].map(bgra));
             let raster = frame.rasterized_cells(&cells, Rect::new(100.0, 0.0, 200.0, 100.0));
             frame.draw(&raster);
             frame.draw(raster.stretched_over(Rect::new(-50.0, 20.0, 350.0, 220.0)));
