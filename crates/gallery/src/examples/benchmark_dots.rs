@@ -5,6 +5,10 @@
 //! image is there, the page stretches the last one. See `zooming` for drafts and full images.
 //! The hovered dot is looked up among the points near the pointer, whatever the image shows.
 //!
+//! A drag with shift held draws a lasso. At the release the points inside are found off the
+//! main thread. The plot is dimmed and the selected dots are drawn over it, as a second image
+//! that is made with each image of the dots. A click with shift held clears the selection.
+//!
 //! The heat scatter page colors each dot by how dense the points are around it. The ROOTS page
 //! reads 5,785,741 points of a t-SNE from a file that `just roots-data` downloads, and colors
 //! each by its language.
@@ -22,8 +26,11 @@ use gpui::{
     div,
 };
 use gpui_vis::{
-    Circle, Label, Legend, Margin, Point, PointGrid, Rect, Theme, axis, chart, grid, nearest_point,
-    palette,
+    Circle, Label, Legend, Margin, Point, PointGrid, Rect, Theme, axis, chart,
+    format::Format,
+    grid,
+    lasso::{Lasso, LassoDrag},
+    nearest_point, palette,
     raster::{Coverage, Levels, Painting, bgra},
     scale,
     stats::Density2d,
@@ -58,6 +65,33 @@ struct BenchmarkDotsExample {
     refining: Refining<Built>,
     /// The images of the dots.
     shown: Rc<RefCell<Shown>>,
+    /// The lasso being drawn, in the plot's coordinates.
+    lasso: Option<Lasso>,
+    selection: Option<Arc<Selection>>,
+    /// Finds the points inside a lasso off the main thread.
+    selecting: Option<Task<()>>,
+    /// The images of the selected dots, which lie over the dimmed plot.
+    picked: Rc<RefCell<Shown>>,
+}
+
+/// The points inside the last lasso.
+struct Selection {
+    count: usize,
+    /// The selected points as dots of one color.
+    dots: Levels<[u8; 4]>,
+}
+
+impl Selection {
+    /// Returns the points of `data` inside `lasso`, a polygon over the data. Returns `None` if it holds none.
+    fn inside(lasso: &Lasso, data: &Data) -> Option<Self> {
+        let indices = lasso.indices_inside(&data.grid, &data.points);
+        let color = bgra(Theme::default().palette[2]);
+        let dots = indices.iter().map(|index| (data.points[*index], color));
+        (!indices.is_empty()).then(|| Self {
+            count: indices.len(),
+            dots: Levels::flat(dots).leveled(top_color),
+        })
+    }
 }
 
 /// What an image is made from. A clone shares the points.
@@ -97,8 +131,16 @@ enum Look {
     Colored(Arc<Levels<[u8; 4]>>, fn(&[[u8; 4]]) -> [u8; 4]),
 }
 
-/// The view an image was made for and the image's pixels. It is made on any thread.
-type Built = (View, Painting);
+/// The pixels of one view. They are made on any thread.
+struct Built {
+    view: View,
+    dots: Painting,
+    /// The selected dots alone, with the selection they belong to.
+    picked: Option<(Arc<Selection>, Painting)>,
+}
+
+/// A lasso over the data, and the drag that drew it in the plot's coordinates.
+type Lassoed = (Lasso, LassoDrag);
 
 /// Opens the page with two loose clusters.
 pub fn open(cx: &mut App) -> AnyView {
@@ -258,9 +300,39 @@ fn opened(make: fn() -> Result<Data, String>, cx: &mut App) -> AnyView {
         leveling: None,
         zoom: PlaneZoom::IDENTITY,
         refining: Refining::default(),
-        shown: Rc::new(RefCell::new(Shown::default())),
+        shown: Rc::default(),
+        lasso: None,
+        selection: None,
+        selecting: None,
+        picked: Rc::default(),
     })
     .into()
+}
+
+impl BenchmarkDotsExample {
+    /// Follows a lasso drawn with shift held, and selects the points inside it at the release.
+    fn lassoed(&mut self, (over_data, drag): &Lassoed, _: &mut Window, cx: &mut Context<Self>) {
+        if !drag.pressed_with.shift {
+            return;
+        }
+        self.lasso = (!drag.ended).then(|| drag.lasso.clone());
+        cx.notify();
+        let (true, Some(data)) = (drag.ended, self.data.clone()) else {
+            return;
+        };
+        let over_data = over_data.clone();
+        self.selecting = Some(cx.spawn(async move |page, cx| {
+            let select = async move { Selection::inside(&over_data, &data) };
+            let selection = cx.background_executor().spawn(select).await;
+            page.update(cx, |page, cx| {
+                page.selection = selection.map(Arc::new);
+                page.picked.replace(Shown::default());
+                page.refining.outdate();
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
 }
 
 impl Data {
@@ -334,8 +406,8 @@ impl Data {
         self.grid.indices_near(area)
     }
 
-    /// Returns the pixels of the dots that `view` shows.
-    fn painted(&self, view: View) -> Built {
+    /// Returns the pixels of the dots that `view` shows, and those of the dots of `selection`.
+    fn painted(&self, view: View, selection: Option<Arc<Selection>>) -> Built {
         let (x, y) = self.scales(view.zoom, view.size);
         let (columns, rows) = view.pixels();
         // The part of the data that the image's pixels span.
@@ -371,7 +443,16 @@ impl Data {
                 painting.finished()
             }
         };
-        (view, painting)
+        let picked = selection.map(|selection| {
+            let mut painting = Painting::new(columns, rows);
+            painting.add_levels(&selection.dots, over, radius);
+            (selection, painting.finished())
+        });
+        Built {
+            view,
+            dots: painting,
+            picked,
+        }
     }
 }
 
@@ -406,12 +487,15 @@ impl Render for BenchmarkDotsExample {
         if let (Some(data), Some(view)) =
             (data.clone(), self.refining.next(zoom, Marks::Fixed, newest))
         {
-            let build = move || data.painted(view);
+            let selection = self.selection.clone();
+            let build = move || data.painted(view, selection);
             self.refining
                 .aim(view, cx, |page| &mut page.refining, build);
         }
         let (seen, built) = (self.refining.seen(), self.refining.built());
-        let shown = self.shown.clone();
+        let (shown, picked) = (self.shown.clone(), self.picked.clone());
+        let (lasso, selection) = (self.lasso.clone(), self.selection.clone());
+        let on_lasso = cx.listener(Self::lassoed);
         let on_zoom: OnZoom = Rc::new(cx.listener(|this, next: &PlaneZoom, _, cx| {
             this.zoom = PlaneZoom {
                 x: next.x.limited(this.zoom.x, 0.5, 400.0),
@@ -445,11 +529,35 @@ impl Render for BenchmarkDotsExample {
 
             // The first frame has nothing to stretch, so it waits for its image.
             let mut shown = shown.borrow_mut();
-            let first = || shown.is_empty().then(|| data.painted(view));
-            if let Some((made, painting)) = built.take().or_else(first) {
-                shown.take(made, plot.rasterized(painting));
+            let first = || shown.is_empty().then(|| data.painted(view, None));
+            if let Some(built) = built.take().or_else(first) {
+                shown.take(built.view, plot.rasterized(built.dots));
+                let current = |of: &Arc<Selection>| {
+                    let selection = selection.as_ref();
+                    selection.is_some_and(|selection| Arc::ptr_eq(selection, of))
+                };
+                if let Some((_, painting)) = built.picked.filter(|(of, _)| current(of)) {
+                    let image = plot.rasterized(painting);
+                    picked.borrow_mut().take(built.view, image);
+                }
             }
             shown.draw(&mut plot, zoom);
+            let hint = match &selection {
+                Some(selection) => {
+                    let veil = plot.theme().surface.opacity(0.6);
+                    plot.fill(Rect::new(0.0, 0.0, size.0, size.1), veil);
+                    picked.borrow().draw(&mut plot, zoom);
+                    let count: Format = ",".parse().expect("a valid specifier");
+                    let count = count.text(selection.count as f64);
+                    format!("{count} selected. Shift-click clears.")
+                }
+                None => "Shift-drag draws a lasso".to_owned(),
+            };
+            plot.draw(Label::new(hint).size(11.0).at((0.0, -10.0)));
+            plot.on_lasso(lasso.as_ref(), move |drag, window, cx| {
+                let over_data = |corner: Point| Point::new(x.invert(corner.x), y.invert(corner.y));
+                on_lasso(&(drag.lasso.mapped(over_data), drag.clone()), window, cx);
+            });
             let Some(pointer) = plot.pointer() else {
                 return;
             };

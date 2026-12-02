@@ -144,6 +144,8 @@ pub struct Refining<B> {
     /// What the last finished build was for. The chart takes that build during the next frame,
     /// after `render` has asked for the next one, so `render` must know of it from here.
     landed: Option<View>,
+    /// Whether what the images show has changed since the last build was started.
+    outdated: bool,
     task: Option<Task<()>>,
     seen: Rc<Cell<Option<Plot>>>,
     built: Rc<RefCell<Option<B>>>,
@@ -154,6 +156,7 @@ impl<B> Default for Refining<B> {
         Self {
             aimed_at: None,
             landed: None,
+            outdated: false,
             task: None,
             seen: Rc::default(),
             built: Rc::default(),
@@ -170,6 +173,13 @@ impl<B: Send + 'static> Refining<B> {
     /// Returns where a finished build waits for the chart's closure to take it.
     pub fn built(&self) -> Rc<RefCell<Option<B>>> {
         self.built.clone()
+    }
+
+    /// Asks for a new image of the view as it is, because what the images show has changed.
+    ///
+    /// A page calls this when its marks change under a view that stands still, such as a new selection.
+    pub fn outdate(&mut self) {
+        self.outdated = true;
     }
 
     /// Returns the view to build next for `zoom`, given the view of the image the chart shows.
@@ -189,7 +199,7 @@ impl<B: Send + 'static> Refining<B> {
             draft: true,
         };
         match self.landed.or(shown) {
-            Some(shown) if shown.shows_what(&draft) => {
+            Some(shown) if !self.outdated && shown.shows_what(&draft) => {
                 (marks == Marks::Scaling && shown.is_coarse()).then_some(View {
                     draft: false,
                     ..draft
@@ -211,10 +221,11 @@ impl<B: Send + 'static> Refining<B> {
         field: fn(&mut V) -> &mut Self,
         build: impl FnOnce() -> B + Send + 'static,
     ) {
-        if self.task.is_some() || self.aimed_at == Some(view) {
+        if self.task.is_some() || (self.aimed_at == Some(view) && !self.outdated) {
             return;
         }
         self.aimed_at = Some(view);
+        self.outdated = false;
         self.task = Some(cx.spawn(async move |page, cx| {
             let timed = async move {
                 let started = Instant::now();
@@ -477,6 +488,19 @@ mod tests {
         assert_eq!(
             draft.in_pixels(Point::new(0.0, 0.0)),
             Point::new(160.0, 80.0)
+        );
+    }
+
+    #[test]
+    fn a_view_that_stands_still_is_built_again_once_it_is_outdated() {
+        let mut refining = Refining::<()>::default();
+        refining.seen().set(Some(((800.0, 400.0), 2.0)));
+        let shown = of_dots(view(CLOSER, true));
+        assert_eq!(refining.next(CLOSER, Marks::Fixed, Some(shown)), None);
+        refining.outdate();
+        assert_eq!(
+            refining.next(CLOSER, Marks::Fixed, Some(shown)),
+            Some(shown)
         );
     }
 
