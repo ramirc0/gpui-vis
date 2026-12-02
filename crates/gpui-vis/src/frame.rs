@@ -1,6 +1,12 @@
 //! The drawing surface a chart hands to its closure.
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    any::Any,
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    panic::Location,
+    rc::Rc,
+};
 
 use gpui::{
     AnyElement, App, AppContext as _, Background, Bounds, ContentMask, Corners, CursorStyle,
@@ -21,6 +27,9 @@ use crate::{
 
 /// The outlines a chart keeps between frames. A path that GPUI cannot build is kept as `None`.
 pub(crate) type Outlines = PathCache<Option<gpui::Path>>;
+
+/// The values a chart keeps between frames for [`Frame::kept`], each under its call site with the key it was made for.
+pub(crate) type KeptValues = Rc<RefCell<HashMap<&'static Location<'static>, Box<dyn Any>>>>;
 
 /// The largest distance, in pixels, between a curved shape and the path that stands in for it.
 const CURVE_TOLERANCE: f64 = 0.1;
@@ -788,6 +797,56 @@ impl<'a> Frame<'a> {
         }
     }
 
+    /// Returns the value that `make` returned for `key` at this call site, and calls `make` only when `key` has changed.
+    ///
+    /// The chart keeps one value per call site between frames. A redraw that
+    /// only moves a crosshair then reuses the layout or the path of the frame
+    /// before. Put everything the value depends on into `key`, such as the
+    /// frame's size and the visible domain. For a value that is costly to
+    /// clone, return an `Rc`.
+    ///
+    /// Calls in a loop share one call site and therefore one value, so only
+    /// the last key is kept.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{Curve, chart, shape};
+    ///
+    /// let walk: Vec<f64> = (0..100_000).map(|step| f64::from(step % 97)).collect();
+    /// let element = chart(move |frame| {
+    ///     let (width, height) = (frame.width(), frame.height());
+    ///     let line = frame.kept((width, height), || {
+    ///         let steps = walk.iter().enumerate();
+    ///         let points = steps.map(|(step, value)| (step as f64 * width / 1e5, height - value));
+    ///         shape::line(shape::thinned(points), Curve::Linear)
+    ///     });
+    ///     frame.stroke(line, gpui::blue());
+    /// });
+    /// ```
+    #[track_caller]
+    pub fn kept<K, V>(&mut self, key: K, make: impl FnOnce() -> V) -> V
+    where
+        K: PartialEq + 'static,
+        V: Clone + 'static,
+    {
+        let site = Location::caller();
+        let kept = self.recording.kept.borrow();
+        let value = kept
+            .get(site)
+            .and_then(|kept| kept.downcast_ref::<(K, V)>());
+        if let Some((made_for, value)) = value
+            && *made_for == key
+        {
+            return value.clone();
+        }
+        drop(kept);
+        let value = make();
+        let kept = Box::new((key, value.clone()));
+        self.recording.kept.borrow_mut().insert(site, kept);
+        value
+    }
+
     /// Returns the width of `text` at `font_size`, in the chart's font.
     ///
     /// A layout that packs text, such as [`cloud::Cloud`](crate::cloud::Cloud),
@@ -983,6 +1042,7 @@ pub(crate) struct Recording {
     /// Areas with their own pointer shape, in the chart's coordinates.
     cursors: Vec<(Rect, CursorStyle)>,
     tooltips: Vec<Tooltip>,
+    kept: KeptValues,
 }
 
 /// Content to float beside a point. It is an element, which lives for one frame, so it stays out of `items`.
@@ -1051,8 +1111,9 @@ impl Item {
 }
 
 impl Recording {
-    pub(crate) fn new(theme: Theme, pointer: Option<Point>) -> Self {
+    pub(crate) fn new(theme: Theme, pointer: Option<Point>, kept: KeptValues) -> Self {
         Self {
+            kept,
             theme,
             pointer,
             reads_pointer: Cell::new(false),
@@ -1239,7 +1300,8 @@ pub(crate) fn record(
     draw: impl FnOnce(&mut Frame<'_>),
 ) -> Recording {
     cx.add_empty_window().update(|window, cx| {
-        let mut recording = Recording::new(Theme::light(), Some(Point::new(30.0, 40.0)));
+        let pointer = Some(Point::new(30.0, 40.0));
+        let mut recording = Recording::new(Theme::light(), pointer, KeptValues::default());
         draw(&mut Frame::new(
             window,
             cx,
@@ -1279,6 +1341,15 @@ impl Recording {
             _ => None,
         };
         self.items.iter().filter_map(path).collect()
+    }
+
+    /// Returns how many elements each recorded path has.
+    pub(crate) fn path_lengths(&self) -> Vec<usize> {
+        let length = |item: &Item| match item {
+            Item::Fill { path, .. } | Item::Stroke { path, .. } => Some(path.elements().len()),
+            _ => None,
+        };
+        self.items.iter().filter_map(length).collect()
     }
 
     /// Returns each recorded image with its area, in chart coordinates.

@@ -17,7 +17,7 @@ use kurbo::{Point, Size};
 
 use crate::{
     Drag, Frame, Theme,
-    frame::{Outlines, Recording, Tooltip},
+    frame::{KeptValues, Outlines, Recording, Tooltip},
     gesture::{Listener, Listeners, Wheel},
     raster::Discarded,
     zoom::Transform,
@@ -130,6 +130,7 @@ impl Styled for Chart {
 struct Kept {
     pointer: Pointer,
     outlines: Rc<RefCell<Outlines>>,
+    values: KeptValues,
 }
 
 /// Pointer state that outlives one frame.
@@ -224,7 +225,7 @@ impl Element for Chart {
             .theme
             .take()
             .unwrap_or_else(|| Theme::matching(window.appearance()));
-        let mut recording = Recording::new(theme, position);
+        let mut recording = Recording::new(theme, position, kept.values.clone());
         let size = Size::new(bounds.size.width.into(), bounds.size.height.into());
         let draw = self.draw.take()?;
         let mut tooltips = Vec::new();
@@ -505,6 +506,46 @@ mod tests {
                 }
             })
         }
+    }
+
+    /// A chart that counts how often it makes the value it keeps for `key`.
+    struct Keeping {
+        key: u32,
+        made: Rc<Cell<u32>>,
+    }
+
+    impl Render for Keeping {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (key, made) = (self.key, self.made.clone());
+            chart(move |frame| {
+                let value = frame.kept(key, || {
+                    made.set(made.get() + 1);
+                    key * 2
+                });
+                assert_eq!(value, key * 2);
+            })
+        }
+    }
+
+    #[gpui::test]
+    fn a_kept_value_is_made_again_only_when_its_key_changes(cx: &mut TestAppContext) {
+        let made = Rc::new(Cell::new(0));
+        let (view, cx) = cx.add_window_view({
+            let made = made.clone();
+            move |_, _| Keeping { key: 1, made }
+        });
+        assert_eq!(made.get(), 1);
+
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(made.get(), 1);
+
+        view.update(cx, |view, cx| {
+            view.key = 2;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(made.get(), 2);
     }
 
     #[gpui::test]

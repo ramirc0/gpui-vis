@@ -63,10 +63,14 @@ impl Render for CloudExample {
                     (plot.text_width(class.name, size), size)
                 })
                 .collect();
-            let rects = Cloud::new((plot.width(), plot.height()))
-                .spiral(Spiral::Rectangular)
-                .padding(1.5)
-                .rects(sizes);
+            let size = (plot.width(), plot.height());
+            // A pointer move needs the same layout again.
+            let rects = plot.kept((size, sizes.clone()), || {
+                Cloud::new(size)
+                    .spiral(Spiral::Rectangular)
+                    .padding(1.5)
+                    .rects(sizes)
+            });
             let pointer = plot.pointer();
             let hovered = pointer.and_then(|pointer| {
                 rects

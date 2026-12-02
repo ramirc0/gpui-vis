@@ -2,10 +2,10 @@
 //!
 //! The line is thinned to what its pixel columns can show, and kept until the zoom or the size changes.
 
-use std::{cell::RefCell, rc::Rc};
+use std::rc::Rc;
 
 use gpui::{AnyView, App, AppContext, Context, IntoElement, Render, Window};
-use gpui_vis::{BezPath, Circle, Curve, Line, Margin, axis, chart, grid, scale, shape};
+use gpui_vis::{Circle, Curve, Line, Margin, axis, chart, grid, scale, shape};
 
 use crate::data::random_walk;
 
@@ -22,11 +22,7 @@ struct BenchmarkExample {
     extent: (f64, f64),
     /// The first and last step shown.
     visible: (f64, f64),
-    /// The thinned line, with the visible steps and the plot size it was made for.
-    drawn: Rc<RefCell<Option<Drawn>>>,
 }
-
-type Drawn = (((f64, f64), (f64, f64)), BezPath);
 
 /// Opens the page.
 pub fn open(cx: &mut App) -> AnyView {
@@ -41,7 +37,6 @@ pub fn open(cx: &mut App) -> AnyView {
         walk,
         extent,
         visible,
-        drawn: Rc::default(),
     };
     cx.new(|_| example).into()
 }
@@ -49,7 +44,6 @@ pub fn open(cx: &mut App) -> AnyView {
 impl Render for BenchmarkExample {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (walk, extent, visible) = (self.walk.clone(), self.extent, self.visible);
-        let drawn = self.drawn.clone();
         let on_zoom = cx.listener(|this, visible: &(f64, f64), _, cx| {
             let last = (this.walk.len() - 1) as f64;
             let (from, to) = (visible.0.max(0.0), visible.1.min(last));
@@ -64,17 +58,13 @@ impl Render for BenchmarkExample {
             let x = scale::Linear::new([visible.0, visible.1], plot.x_range());
             let y = scale::Linear::new([extent.0, extent.1], plot.y_range()).nice();
             let blue = plot.theme().palette[0];
-            // A pointer move draws the same line again, so the page keeps it.
-            let made_for = (visible, (plot.width(), plot.height()));
-            let kept = drawn.borrow().clone().filter(|(key, _)| *key == made_for);
-            let (_, line) = kept.unwrap_or_else(|| {
+            // A pointer move draws the same line again.
+            let line = plot.kept((visible, plot.width(), plot.height()), || {
                 // One step past each edge, so the line runs off the plot.
                 let from = (visible.0.floor() as usize).saturating_sub(1);
                 let to = (visible.1.ceil() as usize + 2).min(walk.len());
                 let steps = (from..to).map(|step| (x.at(step as f64), y.at(walk[step])));
-                let line = shape::line(shape::thinned(steps), Curve::Linear);
-                drawn.replace(Some((made_for, line.clone())));
-                (made_for, line)
+                shape::line(shape::thinned(steps), Curve::Linear)
             });
 
             plot.draw(grid::rows(&y));

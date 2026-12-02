@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `gpui-vis`, the GPUI components.
   - `chart`, an element that draws through a `Frame` in a closure.
   - Axes, grids, labels, legends, tooltips and annotations.
+  - `Frame::kept`, which keeps a value such as a layout or a path until its key changes, so a redraw for the pointer does not compute it again.
   - Click, drag, zoom and brush gestures. `Frame::on_zoom_along` zooms and pans one axis or both, so a scroll over an axis can act on that axis alone.
   - Color palettes and ramps, with light and dark themes.
   - Rasters, for charts with more marks than pixels: `Frame::rasterized_dots`, `Frame::rasterized_colored_dots` and `Frame::rasterized_cells` draw any number of dots or cells as one image, a `Raster`.
