@@ -15,12 +15,12 @@ use gpui_vis::{
     raster::{Coverage, Painting, bgra},
     scale,
     stats::Density2d,
-    zoom::Transform,
+    zoom::PlaneZoom,
 };
 
 use crate::{
     data::{clustered_points, roessler_attractor},
-    zooming::{Marks, Refining, Shown, View},
+    zooming::{Marks, OnZoom, Refining, Shown, View, on_zoom_by_axis},
 };
 
 const MARGIN: Margin = Margin {
@@ -35,7 +35,7 @@ struct BenchmarkDotsExample {
     data: Option<Data>,
     /// Makes the points off the main thread.
     _making: Task<()>,
-    zoom: Transform,
+    zoom: PlaneZoom,
     refining: Refining<Built>,
     /// The images of the dots, each with the points it shows.
     shown: Rc<RefCell<Shown<InView>>>,
@@ -130,7 +130,7 @@ fn opened(make: fn() -> Data, cx: &mut App) -> AnyView {
             })
             .ok();
         }),
-        zoom: Transform::IDENTITY,
+        zoom: PlaneZoom::IDENTITY,
         refining: Refining::default(),
         shown: Rc::new(RefCell::new(Shown::of(Marks::Fixed))),
     })
@@ -153,13 +153,13 @@ impl Data {
     }
 
     /// Returns the x and y scales of a plot of `size` under `zoom`.
-    fn scales(&self, zoom: Transform, size: (f64, f64)) -> (scale::Linear, scale::Linear) {
+    fn scales(&self, zoom: PlaneZoom, size: (f64, f64)) -> (scale::Linear, scale::Linear) {
         let ((left, right), (bottom, top)) = self.extent;
         let (across, down) = ((0.0, size.0), (size.1, 0.0));
         let whole_x = scale::Linear::new([left, right], across).nice();
         let whole_y = scale::Linear::new([bottom, top], down).nice();
-        let (left, right) = zoom.rescale_x(&whole_x);
-        let (bottom, top) = zoom.rescale_y(&whole_y);
+        let (left, right) = zoom.x.rescale(&whole_x);
+        let (bottom, top) = zoom.y.rescale(&whole_y);
         (
             scale::Linear::new([left, right], across),
             scale::Linear::new([bottom, top], down),
@@ -201,8 +201,9 @@ impl Data {
 }
 
 /// Returns the radius of a dot. Dots grow as the view closes in, up to a size that is easy to point at.
-fn radius(zoom: Transform) -> f64 {
-    (0.75 * zoom.scale.sqrt()).clamp(0.75, 3.0)
+fn radius(zoom: PlaneZoom) -> f64 {
+    // The square root of the zoom, taken as the mean of the two axes.
+    (0.75 * (zoom.x.scale * zoom.y.scale).powf(0.25)).clamp(0.75, 3.0)
 }
 
 impl Render for BenchmarkDotsExample {
@@ -216,11 +217,15 @@ impl Render for BenchmarkDotsExample {
         }
         let (seen, built) = (self.refining.seen(), self.refining.built());
         let shown = self.shown.clone();
-        let on_zoom = cx.listener(|this, next: &Transform, _, cx| {
-            this.zoom = next.limited(this.zoom, 0.5, 400.0);
+        let on_zoom: OnZoom = Rc::new(cx.listener(|this, next: &PlaneZoom, _, cx| {
+            this.zoom = PlaneZoom {
+                x: next.x.limited(this.zoom.x, 0.5, 400.0),
+                y: next.y.limited(this.zoom.y, 0.5, 400.0),
+            };
             cx.notify();
-        });
+        }));
         chart(move |frame| {
+            on_zoom_by_axis(frame, MARGIN, zoom, &on_zoom);
             let mut plot = frame.inset(MARGIN);
             let Some(data) = &data else {
                 plot.draw(Label::new("Making the points").at(plot.center()).centered());
@@ -249,7 +254,6 @@ impl Render for BenchmarkDotsExample {
                 shown.take(made, plot.rasterized(painting), points);
             }
             shown.draw(&mut plot, zoom);
-            plot.on_zoom(zoom, on_zoom);
             let Some(points) = shown.image_of(&view).map(|image| &image.kept) else {
                 return;
             };

@@ -11,12 +11,12 @@ use gpui_vis::{
     Label, Margin, Rect, Stroke, axis, chart, palette,
     raster::{Cells, Painting, Ramp, ramp},
     scale,
-    zoom::Transform,
+    zoom::PlaneZoom,
 };
 
 use crate::{
     data::rippled_surface,
-    zooming::{Marks, Refining, Shown, View},
+    zooming::{Marks, OnZoom, Refining, Shown, View, on_zoom_by_axis},
 };
 
 const MARGIN: Margin = Margin {
@@ -37,7 +37,7 @@ struct BenchmarkHeatmapExample {
     /// Makes the cells off the main thread.
     _making: Task<()>,
     colors: Ramp,
-    zoom: Transform,
+    zoom: PlaneZoom,
     refining: Refining<Built>,
     /// The images of the cells.
     shown: Rc<RefCell<Shown<()>>>,
@@ -70,7 +70,7 @@ fn opened(size: (usize, usize), cx: &mut App) -> AnyView {
             .ok();
         }),
         colors: ramp((0.0, 1.0), palette::magma),
-        zoom: Transform::IDENTITY,
+        zoom: PlaneZoom::IDENTITY,
         refining: Refining::default(),
         shown: Rc::new(RefCell::new(Shown::of(Marks::Scaling))),
     })
@@ -80,12 +80,16 @@ fn opened(size: (usize, usize), cx: &mut App) -> AnyView {
 /// Returns the x and y scales of a plot of `size` under `zoom`, for a grid of `cells` columns and rows.
 fn scales(
     cells: (usize, usize),
-    zoom: Transform,
+    zoom: PlaneZoom,
     size: (f64, f64),
 ) -> (scale::Linear, scale::Linear) {
     let (across, down) = ((0.0, size.0), (size.1, 0.0));
-    let (left, right) = zoom.rescale_x(&scale::Linear::new([0.0, cells.0 as f64], across));
-    let (bottom, top) = zoom.rescale_y(&scale::Linear::new([0.0, cells.1 as f64], down));
+    let (left, right) = zoom
+        .x
+        .rescale(&scale::Linear::new([0.0, cells.0 as f64], across));
+    let (bottom, top) = zoom
+        .y
+        .rescale(&scale::Linear::new([0.0, cells.1 as f64], down));
     (
         scale::Linear::new([left, right], across),
         scale::Linear::new([bottom, top], down),
@@ -127,14 +131,21 @@ impl Render for BenchmarkHeatmapExample {
         let shown = self.shown.clone();
         // Far enough in for a cell to span a good part of the plot.
         let closest = (grid.0.max(grid.1) as f64 / 4.0).max(400.0);
-        let on_zoom = cx.listener(move |this, next: &Transform, _, cx| {
-            // The view stops at the edges of the data, on each axis by itself.
-            let limited = next.limited(this.zoom, 1.0, closest);
+        let on_zoom: OnZoom = Rc::new(cx.listener(move |this, next: &PlaneZoom, _, cx| {
+            // Each axis stops at the edges of the grid by itself.
+            let (x, y) = (
+                next.x.limited(this.zoom.x, 1.0, closest),
+                next.y.limited(this.zoom.y, 1.0, closest),
+            );
             let plot = this.refining.seen().get();
-            this.zoom = plot.map_or(limited, |(size, _)| limited.within(size));
+            this.zoom = plot.map_or(PlaneZoom { x, y }, |(size, _)| PlaneZoom {
+                x: x.within(size.0),
+                y: y.within(size.1),
+            });
             cx.notify();
-        });
+        }));
         chart(move |frame| {
+            on_zoom_by_axis(frame, MARGIN, zoom, &on_zoom);
             let mut plot = frame.inset(MARGIN);
             let Some(cells) = &cells else {
                 plot.draw(Label::new("Making the cells").at(plot.center()).centered());
@@ -178,7 +189,6 @@ impl Render for BenchmarkHeatmapExample {
                 let at = (cell.center().x, cell.y0.max(0.0));
                 plot.tooltip(at, format!("column {column}  row {row}  {value:.3}"));
             }
-            plot.on_zoom(zoom, on_zoom);
         })
     }
 }

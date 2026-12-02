@@ -14,8 +14,11 @@ use std::{
     time::Instant,
 };
 
-use gpui::{Context, Task};
-use gpui_vis::{Frame, Margin, Point, Raster, Rect, zoom::Transform};
+use gpui::{App, Context, Task, Window};
+use gpui_vis::{
+    Frame, Margin, Point, Raster, Rect,
+    zoom::{Axes, PlaneZoom},
+};
 
 use crate::pace::logs;
 
@@ -35,7 +38,7 @@ const SAME_SCALE: f64 = 0.02;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
     /// The zoom of the plot.
-    pub zoom: Transform,
+    pub zoom: PlaneZoom,
     /// The plot's width and height.
     pub size: (f64, f64),
     /// See `Frame::scale_factor`.
@@ -83,7 +86,7 @@ impl View {
     /// Returns where this view's image lies in a plot of `size` under the zoom `now`.
     ///
     /// An image made for a plot of another size is taken to span the same data.
-    pub fn carried_to(&self, now: Transform, size: (f64, f64)) -> Rect {
+    pub fn carried_to(&self, now: PlaneZoom, size: (f64, f64)) -> Rect {
         let (extent, grown) = (self.extent(), (size.0 / self.size.0, size.1 / self.size.1));
         let moved = |x: f64, y: f64| now.apply(self.zoom.invert((x * grown.0, y * grown.1)));
         Rect::from_points(moved(extent.x0, extent.y0), moved(extent.x1, extent.y1))
@@ -138,7 +141,7 @@ impl<B: Send + 'static> Refining<B> {
     /// current view is shown, the view has stopped, and it gets its full
     /// image. Returns `None` before the first frame and when the full image
     /// is shown.
-    pub fn next(&self, zoom: Transform, shown: Option<View>) -> Option<View> {
+    pub fn next(&self, zoom: PlaneZoom, shown: Option<View>) -> Option<View> {
         let (size, scale_factor) = self.seen.get()?;
         let draft = View {
             zoom,
@@ -180,10 +183,8 @@ impl<B: Send + 'static> Refining<B> {
             if logs() {
                 let kind = if view.draft { "draft" } else { "full" };
                 let took = took.as_secs_f64() * 1000.0;
-                eprintln!(
-                    "built {kind} at zoom {:.2} in {took:.1} ms",
-                    view.zoom.scale
-                );
+                let (across, down) = (view.zoom.x.scale, view.zoom.y.scale);
+                eprintln!("built {kind} at zoom {across:.2} by {down:.2} in {took:.1} ms");
             }
             page.update(cx, |page, cx| {
                 let refining = field(page);
@@ -262,7 +263,7 @@ impl<P> Shown<P> {
     /// Takes in an image made for `view`.
     pub fn take(&mut self, view: View, raster: Raster, kept: P) {
         self.newest = Some(view);
-        if view.zoom == Transform::IDENTITY && !view.draft && self.whole.is_none() {
+        if view.zoom == PlaneZoom::IDENTITY && !view.draft && self.whole.is_none() {
             self.whole = Some(raster.clone());
         }
         let image = Some(Image { view, raster, kept });
@@ -285,13 +286,14 @@ impl<P> Shown<P> {
     /// The draft shows where the full image does not reach, and the image of
     /// all the data where neither does. No two overlap, so translucent marks
     /// keep their tone.
-    pub fn draw(&self, plot: &mut Frame<'_>, zoom: Transform) {
+    pub fn draw(&self, plot: &mut Frame<'_>, zoom: PlaneZoom) {
         let size = (plot.width(), plot.height());
         let on_top = |image: &&Image<P>| {
-            let grown = zoom.scale / image.view.zoom.scale;
+            let made = image.view.zoom;
+            let grown = [zoom.x.scale / made.x.scale, zoom.y.scale / made.y.scale];
             match self.marks {
-                Marks::Fixed => (grown - 1.0).abs() <= SAME_SCALE,
-                Marks::Scaling => grown <= MOST_GROWN,
+                Marks::Fixed => grown.iter().all(|grown| (grown - 1.0).abs() <= SAME_SCALE),
+                Marks::Scaling => grown.iter().all(|grown| *grown <= MOST_GROWN),
             }
         };
         let carried = |image: &Image<P>| (image.raster.clone(), image.view.carried_to(zoom, size));
@@ -302,7 +304,8 @@ impl<P> Shown<P> {
             Marks::Fixed => MOST_MAGNIFIED,
             Marks::Scaling => f64::INFINITY,
         };
-        if let Some(whole) = self.whole.as_ref().filter(|_| zoom.scale <= most_magnified) {
+        let magnified = zoom.x.scale.max(zoom.y.scale);
+        if let Some(whole) = self.whole.as_ref().filter(|_| magnified <= most_magnified) {
             let all = Rect::from_points(zoom.apply((0.0, 0.0)), zoom.apply(size));
             layers.push((whole.clone(), all));
         }
@@ -331,6 +334,36 @@ fn draw_layers(plot: &mut Frame<'_>, area: Rect, layers: &[(Raster, Rect)]) {
     }
 }
 
+/// A page's zoom listener, shared by the plot and the strips over its axes.
+pub type OnZoom = Rc<dyn Fn(&PlaneZoom, &mut Window, &mut App)>;
+
+/// Reports zoom steps over a chart whose plot lies `margin` inside `frame`.
+///
+/// A step over the plot acts on both axes. A step over the strip below the
+/// plot, where the bottom axis is drawn, acts on x alone, and one over the
+/// strip left of it on y alone.
+pub fn on_zoom_by_axis(frame: &mut Frame<'_>, margin: Margin, zoom: PlaneZoom, listener: &OnZoom) {
+    let (width, height) = (frame.width(), frame.height());
+    let below = Margin {
+        top: height - margin.bottom,
+        bottom: 0.0,
+        ..margin
+    };
+    let beside = Margin {
+        right: width - margin.left,
+        left: 0.0,
+        ..margin
+    };
+    for (area, axes) in [(margin, Axes::Both), (below, Axes::X), (beside, Axes::Y)] {
+        let listener = listener.clone();
+        frame
+            .inset(area)
+            .on_zoom_along(zoom, axes, move |next, window, cx| {
+                listener(next, window, cx)
+            });
+    }
+}
+
 /// Returns the parts of `area` that `covered` leaves bare, as up to four rectangles.
 pub fn bare(area: Rect, covered: Rect) -> Vec<Rect> {
     let covered = covered.intersect(area);
@@ -351,9 +384,11 @@ pub fn bare(area: Rect, covered: Rect) -> Vec<Rect> {
 
 #[cfg(test)]
 mod tests {
+    use gpui_vis::zoom::AxisZoom;
+
     use super::*;
 
-    fn view(zoom: Transform, draft: bool) -> View {
+    fn view(zoom: PlaneZoom, draft: bool) -> View {
         View {
             zoom,
             size: (800.0, 400.0),
@@ -362,15 +397,20 @@ mod tests {
         }
     }
 
-    const CLOSER: Transform = Transform {
-        scale: 2.0,
-        x: -100.0,
-        y: 10.0,
+    const CLOSER: PlaneZoom = PlaneZoom {
+        x: AxisZoom {
+            scale: 2.0,
+            shift: -100.0,
+        },
+        y: AxisZoom {
+            scale: 2.0,
+            shift: 10.0,
+        },
     };
 
     #[test]
     fn a_full_image_covers_the_plot_at_the_windows_pixels() {
-        let full = view(Transform::IDENTITY, false);
+        let full = view(PlaneZoom::IDENTITY, false);
         assert_eq!(full.extent(), Rect::new(0.0, 0.0, 800.0, 400.0));
         assert_eq!(full.pixels(), (1600, 800));
         assert_eq!(
@@ -381,7 +421,7 @@ mod tests {
 
     #[test]
     fn a_draft_reaches_past_the_plot_with_fewer_pixels() {
-        let draft = view(Transform::IDENTITY, true);
+        let draft = view(PlaneZoom::IDENTITY, true);
         assert_eq!(draft.extent(), Rect::new(-160.0, -80.0, 960.0, 480.0));
         assert_eq!(draft.pixels(), (1120, 560));
         assert_eq!(draft.in_pixels(Point::new(-160.0, -80.0)), Point::ZERO);
@@ -394,12 +434,12 @@ mod tests {
     #[test]
     fn an_image_stays_put_under_its_own_zoom_and_moves_with_another() {
         let size = (800.0, 400.0);
-        let full = view(Transform::IDENTITY, false);
-        assert_eq!(full.carried_to(Transform::IDENTITY, size), full.extent());
+        let full = view(PlaneZoom::IDENTITY, false);
+        assert_eq!(full.carried_to(PlaneZoom::IDENTITY, size), full.extent());
         let closer = full.carried_to(CLOSER, size);
         assert_eq!(closer, Rect::new(-100.0, 10.0, 1500.0, 810.0));
         // In a plot twice as wide, the image spans the same data.
-        let wider = full.carried_to(Transform::IDENTITY, (1600.0, 400.0));
+        let wider = full.carried_to(PlaneZoom::IDENTITY, (1600.0, 400.0));
         assert_eq!(wider, Rect::new(0.0, 0.0, 1600.0, 400.0));
 
         let same = view(CLOSER, true).carried_to(CLOSER, size);
@@ -420,7 +460,7 @@ mod tests {
 
         let (draft, full) = (view(CLOSER, true), view(CLOSER, false));
         assert_eq!(refining.next(CLOSER, None), Some(draft));
-        let elsewhere = view(Transform::IDENTITY, false);
+        let elsewhere = view(PlaneZoom::IDENTITY, false);
         assert_eq!(refining.next(CLOSER, Some(elsewhere)), Some(draft));
         assert_eq!(refining.next(CLOSER, Some(draft)), Some(full));
         assert_eq!(refining.next(CLOSER, Some(full)), None);
@@ -431,7 +471,7 @@ mod tests {
         let mut refining = Refining::<()>::default();
         refining.seen().set(Some(((800.0, 400.0), 2.0)));
         let (draft, full) = (view(CLOSER, true), view(CLOSER, false));
-        let elsewhere = view(Transform::IDENTITY, false);
+        let elsewhere = view(PlaneZoom::IDENTITY, false);
         refining.landed = Some(draft);
         assert_eq!(refining.next(CLOSER, Some(elsewhere)), Some(full));
         refining.landed = Some(full);
