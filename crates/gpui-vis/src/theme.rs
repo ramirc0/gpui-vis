@@ -5,6 +5,15 @@ use gpui::{Hsla, WindowAppearance, rgb};
 use crate::palette;
 
 /// The colors and sizes that axes, grids and labels use unless told otherwise.
+///
+/// # Examples
+///
+/// ```
+/// use gpui_vis::{Theme, chart};
+///
+/// let theme = Theme { grid: gpui::transparent_black(), ..Theme::dark() };
+/// let element = chart(|_| {}).theme(theme);
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
     /// Colors for series and categories, cycled in order.
@@ -25,6 +34,16 @@ pub struct Theme {
 
 impl Theme {
     /// Returns the theme for light backgrounds.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis::Theme;
+    ///
+    /// let theme = Theme::light();
+    /// assert_eq!(theme.font_size, 12.0);
+    /// assert_eq!(theme.palette.len(), 10);
+    /// ```
     pub fn light() -> Self {
         Self {
             palette: palette::observable10(),
@@ -38,6 +57,14 @@ impl Theme {
     }
 
     /// Returns the theme for dark backgrounds.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis::Theme;
+    ///
+    /// assert_ne!(Theme::dark().text, Theme::light().text);
+    /// ```
     pub fn dark() -> Self {
         Self {
             palette: palette::observable10(),

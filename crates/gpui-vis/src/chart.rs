@@ -39,6 +39,19 @@ const TOOLTIP_WINDOW_MARGIN: f32 = 4.0;
 /// methods such as `w` and `h`.
 ///
 /// Charts built in a loop share one call site. Give each its own [`Chart::id`].
+///
+/// # Examples
+///
+/// ```
+/// use gpui::Styled;
+/// use gpui_vis::{Circle, chart};
+///
+/// let element = chart(|frame| {
+///     let dot = Circle::new(frame.center(), 20.0);
+///     frame.fill(dot, gpui::blue());
+/// })
+/// .h(gpui::px(240.0));
+/// ```
 #[track_caller]
 pub fn chart(draw: impl FnOnce(&mut Frame<'_>) + 'static) -> Chart {
     let source = Location::caller();
@@ -52,6 +65,15 @@ pub fn chart(draw: impl FnOnce(&mut Frame<'_>) + 'static) -> Chart {
 }
 
 /// A GPUI element that draws a chart. Create it with [`chart`].
+///
+/// # Examples
+///
+/// ```
+/// use gpui::Styled;
+/// use gpui_vis::{Chart, Theme, chart};
+///
+/// let element: Chart = chart(|_| {}).theme(Theme::dark()).size_full();
+/// ```
 pub struct Chart {
     draw: Option<Box<DrawChart>>,
     id: ElementId,
@@ -66,12 +88,29 @@ impl Chart {
     /// Sets the identity that keeps the chart's pointer state between frames.
     ///
     /// The default is the call site of [`chart`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis::{Chart, chart};
+    ///
+    /// let rows: Vec<Chart> = (0..3_usize).map(|row| chart(|_| {}).id(row)).collect();
+    /// ```
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
         self.id = id.into();
         self
     }
 
     /// Sets the theme. By default the chart follows the window's light or dark appearance.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis::{Theme, chart};
+    ///
+    /// let theme = Theme { font_size: 14.0, ..Theme::light() };
+    /// let element = chart(|_| {}).theme(theme);
+    /// ```
     pub fn theme(mut self, theme: Theme) -> Self {
         self.theme = Some(theme);
         self

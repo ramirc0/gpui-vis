@@ -60,6 +60,8 @@ fn tick_spec(start: f64, stop: f64, count: f64) -> (f64, f64, f64) {
 /// `stop` is less than `start`. The result is empty when `count` is not
 /// positive or any argument is NaN.
 ///
+/// # Examples
+///
 /// ```
 /// use gpui_vis_layout::scale::ticks;
 ///
@@ -102,6 +104,15 @@ pub fn ticks(start: f64, stop: f64, count: f64) -> Vec<f64> {
 ///
 /// A negative result is the negated inverse of the step, so `-10` means a
 /// step of `0.1`. `start` must not exceed `stop`.
+///
+/// # Examples
+///
+/// ```
+/// use gpui_vis_layout::scale::tick_increment;
+///
+/// assert_eq!(tick_increment(0.0, 100.0, 10.0), 10.0);
+/// assert_eq!(tick_increment(0.0, 1.0, 10.0), -10.0);
+/// ```
 pub fn tick_increment(start: f64, stop: f64, count: f64) -> f64 {
     tick_spec(start, stop, count).2
 }
@@ -109,6 +120,15 @@ pub fn tick_increment(start: f64, stop: f64, count: f64) -> f64 {
 /// Returns the difference between adjacent values of [`ticks`].
 ///
 /// The step is negative when `stop` is less than `start`.
+///
+/// # Examples
+///
+/// ```
+/// use gpui_vis_layout::scale::tick_step;
+///
+/// assert_eq!(tick_step(0.0, 1.0, 10.0), 0.1);
+/// assert_eq!(tick_step(1.0, 0.0, 10.0), -0.1);
+/// ```
 pub fn tick_step(start: f64, stop: f64, count: f64) -> f64 {
     let reverse = stop < start;
     let increment = if reverse {
@@ -128,6 +148,8 @@ pub fn tick_step(start: f64, stop: f64, count: f64) -> f64 {
 ///
 /// The result covers the input interval. It is returned unchanged when no
 /// finite, nonzero step exists.
+///
+/// # Examples
 ///
 /// ```
 /// use gpui_vis_layout::scale::nice;

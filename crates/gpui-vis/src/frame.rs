@@ -36,6 +36,19 @@ struct SvgFonts {
 impl Global for SvgFonts {}
 
 /// Space kept free around a plot area, for axes and titles.
+///
+/// # Examples
+///
+/// ```no_run
+/// use gpui_vis::{Margin, chart};
+///
+/// let element = chart(|frame| {
+///     let margin = Margin { bottom: 36.0, left: 48.0, ..Margin::default() };
+///     let (width, height) = (frame.width(), frame.height());
+///     let plot = frame.inset(margin);
+///     assert_eq!((plot.width(), plot.height()), (width - 48.0, height - 36.0));
+/// });
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Margin {
     /// Space above the plot area.
@@ -49,8 +62,47 @@ pub struct Margin {
 }
 
 /// Something that draws itself into a [`Frame`], such as an axis or a label.
+///
+/// # Examples
+///
+/// ```no_run
+/// use gpui_vis::{Draw, Frame, Line, Point, chart};
+///
+/// struct Crosshair(Point);
+///
+/// impl Draw for Crosshair {
+///     fn draw(self, frame: &mut Frame<'_>) {
+///         let Point { x, y } = self.0;
+///         let (color, width, height) = (frame.theme().axis, frame.width(), frame.height());
+///         frame.stroke(Line::new((x, 0.0), (x, height)), color);
+///         frame.stroke(Line::new((0.0, y), (width, y)), color);
+///     }
+/// }
+///
+/// let element = chart(|frame| {
+///     if let Some(pointer) = frame.pointer() {
+///         frame.draw(Crosshair(pointer));
+///     }
+/// });
+/// ```
 pub trait Draw {
     /// Draws into `frame`, in the frame's coordinates.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{Circle, Draw, Frame, chart};
+    ///
+    /// struct Dot;
+    ///
+    /// impl Draw for Dot {
+    ///     fn draw(self, frame: &mut Frame<'_>) {
+    ///         frame.fill(Circle::new(frame.center(), 4.0), gpui::red());
+    ///     }
+    /// }
+    ///
+    /// let element = chart(|frame| frame.draw(Dot));
+    /// ```
     fn draw(self, frame: &mut Frame<'_>);
 }
 
@@ -58,6 +110,18 @@ pub trait Draw {
 ///
 /// A chart passes its whole area as the first frame. [`Frame::inset`] carves out
 /// a plot area with its own origin, so scales can run from `0` to the frame's size.
+///
+/// # Examples
+///
+/// ```no_run
+/// use gpui_vis::{Margin, Rect, chart};
+///
+/// let element = chart(|frame| {
+///     let mut plot = frame.inset(Margin { top: 8.0, right: 8.0, bottom: 8.0, left: 8.0 });
+///     let area = Rect::new(0.0, 0.0, plot.width(), plot.height());
+///     plot.fill(area, gpui::white());
+/// });
+/// ```
 pub struct Frame<'a> {
     window: &'a mut Window,
     cx: &'a mut App,
@@ -88,22 +152,66 @@ impl<'a> Frame<'a> {
     }
 
     /// Returns the frame's width in pixels.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{Rect, chart};
+    ///
+    /// let element = chart(|frame| {
+    ///     let left_half = Rect::new(0.0, 0.0, frame.width() / 2.0, frame.height());
+    ///     frame.fill(left_half, gpui::blue());
+    /// });
+    /// ```
     pub fn width(&self) -> f64 {
         self.area.width()
     }
 
     /// Returns the frame's height in pixels.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{Line, chart};
+    ///
+    /// let element = chart(|frame| {
+    ///     let baseline = Line::new((0.0, frame.height()), (frame.width(), frame.height()));
+    ///     frame.stroke(baseline, gpui::black());
+    /// });
+    /// ```
     pub fn height(&self) -> f64 {
         self.area.height()
     }
 
     /// Returns the frame's middle point.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{Circle, chart};
+    ///
+    /// let element = chart(|frame| {
+    ///     let radius = frame.width().min(frame.height()) / 2.0;
+    ///     frame.fill(Circle::new(frame.center(), radius), gpui::green());
+    /// });
+    /// ```
     pub fn center(&self) -> Point {
         self.area.center()
     }
 
     /// Returns the range for a horizontal scale: from the left edge to the
     /// right one, which is from `0` to the width unless the frame is translated.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{axis, chart, scale};
+    ///
+    /// let element = chart(|frame| {
+    ///     let x = scale::Linear::new([0.0, 10.0], frame.x_range());
+    ///     frame.draw(axis::top(&x));
+    /// });
+    /// ```
     pub fn x_range(&self) -> (f64, f64) {
         (self.area.x0, self.area.x1)
     }
@@ -111,6 +219,17 @@ impl<'a> Frame<'a> {
     /// Returns the range for a vertical scale: from the bottom edge to the top
     /// one, so larger values sit higher. That is from the height to `0`
     /// unless the frame is translated.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{chart, scale};
+    ///
+    /// let element = chart(|frame| {
+    ///     let y = scale::Linear::new([0.0, 10.0], frame.y_range());
+    ///     assert!(y.at(10.0) < y.at(0.0));
+    /// });
+    /// ```
     pub fn y_range(&self) -> (f64, f64) {
         (self.area.y1, self.area.y0)
     }
@@ -118,6 +237,19 @@ impl<'a> Frame<'a> {
     /// Returns the frame that remains inside `margin`, with its own origin.
     ///
     /// This frame is borrowed until the returned one is dropped.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{Margin, axis, chart, scale};
+    ///
+    /// let element = chart(|frame| {
+    ///     let margin = Margin { top: 16.0, right: 16.0, bottom: 36.0, left: 48.0 };
+    ///     let mut plot = frame.inset(margin);
+    ///     let x = scale::Linear::new([0.0, 1.0], plot.x_range());
+    ///     plot.draw(axis::bottom(&x));
+    /// });
+    /// ```
     pub fn inset(&mut self, margin: Margin) -> Frame<'_> {
         Frame {
             window: self.window,
@@ -200,6 +332,17 @@ impl<'a> Frame<'a> {
     }
 
     /// Returns the chart's theme.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{Circle, chart};
+    ///
+    /// let element = chart(|frame| {
+    ///     let color = frame.theme().palette[0];
+    ///     frame.fill(Circle::new(frame.center(), 6.0), color);
+    /// });
+    /// ```
     pub fn theme(&self) -> &Theme {
         &self.recording.theme
     }
@@ -212,6 +355,17 @@ impl<'a> Frame<'a> {
     /// Each call adds one item to paint. For thousands of small shapes in one
     /// color, append them to one path and fill that. Where they overlap, a
     /// translucent fill then shows once.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{Circle, Rect, chart};
+    ///
+    /// let element = chart(|frame| {
+    ///     frame.fill(Rect::new(10.0, 10.0, 60.0, 40.0), gpui::blue());
+    ///     frame.fill(Circle::new((100.0, 25.0), 15.0), gpui::red().opacity(0.5));
+    /// });
+    /// ```
     pub fn fill(&mut self, shape: impl Shape, fill: impl Into<Background>) {
         let background = fill.into();
         if let Some(rect) = shape.as_rect() {
@@ -234,6 +388,17 @@ impl<'a> Frame<'a> {
     ///
     /// Shapes with a non-finite coordinate are skipped. Horizontal and vertical
     /// lines land on whole device pixels, so axis lines and rules stay crisp.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{Circle, Line, Stroke, chart};
+    ///
+    /// let element = chart(|frame| {
+    ///     frame.stroke(Line::new((0.0, 20.0), (200.0, 20.0)), gpui::black());
+    ///     frame.stroke(Circle::new((100.0, 60.0), 30.0), Stroke::new(gpui::blue()).width(2.0));
+    /// });
+    /// ```
     pub fn stroke(&mut self, shape: impl Shape, stroke: impl Into<Stroke>) {
         let stroke = stroke.into();
         if let Some(line) = shape.as_line()
@@ -279,6 +444,17 @@ impl<'a> Frame<'a> {
     }
 
     /// Draws `item`, such as an axis or a label.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{Label, chart};
+    ///
+    /// let element = chart(|frame| {
+    ///     let center = frame.center();
+    ///     frame.draw(Label::new("No data").at(center).centered());
+    /// });
+    /// ```
     pub fn draw(&mut self, item: impl Draw) {
         item.draw(self);
     }
@@ -286,6 +462,18 @@ impl<'a> Frame<'a> {
     /// Returns the pointer's position in this frame while the pointer is over it.
     ///
     /// A chart that reads the pointer redraws as the pointer moves.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{Circle, chart};
+    ///
+    /// let element = chart(|frame| {
+    ///     if let Some(pointer) = frame.pointer() {
+    ///         frame.fill(Circle::new(pointer, 4.0), gpui::red());
+    ///     }
+    /// });
+    /// ```
     pub fn pointer(&self) -> Option<Point> {
         self.recording.reads_pointer.set(true);
         let pointer = self.recording.pointer? - self.offset;
@@ -296,6 +484,16 @@ impl<'a> Frame<'a> {
     ///
     /// The position is in this frame's coordinates. A listener from
     /// `cx.listener` fits, so a click can update the view.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::chart;
+    ///
+    /// let element = chart(|frame| {
+    ///     frame.on_click(|point, _window, _cx| println!("clicked at {}, {}", point.x, point.y));
+    /// });
+    /// ```
     pub fn on_click(&mut self, listener: impl Fn(&Point, &mut Window, &mut App) + 'static) {
         let listener = self.listener(listener);
         self.recording.listeners.clicks.push(listener);

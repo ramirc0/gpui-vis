@@ -10,6 +10,8 @@ use crate::{Draw, Frame};
 /// The font family comes from the surrounding GPUI text style. The size and
 /// color come from the chart's theme unless set here.
 ///
+/// # Examples
+///
 /// ```
 /// use gpui_vis::Label;
 ///
@@ -36,6 +38,15 @@ enum Placement {
 
 impl Label {
     /// Creates a label that starts at the frame's origin. Newlines become spaces.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis::Label;
+    ///
+    /// let label = Label::new("Revenue");
+    /// assert_eq!(label, Label::new("Revenue").at((0.0, 0.0)).right_of());
+    /// ```
     pub fn new(text: impl Into<SharedString>) -> Self {
         Self {
             text: text.into(),
@@ -48,48 +59,113 @@ impl Label {
     }
 
     /// Sets the point the label is placed against.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis::{Label, Point};
+    ///
+    /// let label = Label::new("Peak").at((120.0, 40.0));
+    /// assert_eq!(label, Label::new("Peak").at(Point::new(120.0, 40.0)));
+    /// ```
     pub fn at(mut self, point: impl Into<Point>) -> Self {
         self.at = point.into();
         self
     }
 
     /// Starts the text at the point, centered on it vertically. This is the default.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis::Label;
+    ///
+    /// let name = Label::new("Austin").at((208.0, 40.0)).right_of();
+    /// ```
     pub fn right_of(mut self) -> Self {
         self.placement = Placement::RightOf;
         self
     }
 
     /// Ends the text at the point, centered on it vertically.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis::Label;
+    ///
+    /// let tick = Label::new("100").at((-8.0, 40.0)).left_of();
+    /// ```
     pub fn left_of(mut self) -> Self {
         self.placement = Placement::LeftOf;
         self
     }
 
     /// Rests the text's baseline on the point, centered on it horizontally.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis::Label;
+    ///
+    /// let value = Label::new("42").at((60.0, 118.0)).above();
+    /// ```
     pub fn above(mut self) -> Self {
         self.placement = Placement::Above;
         self
     }
 
     /// Hangs the text from the point by the top of its capital letters, centered on it horizontally.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis::Label;
+    ///
+    /// let tick = Label::new("Jan").at((60.0, 208.0)).below();
+    /// ```
     pub fn below(mut self) -> Self {
         self.placement = Placement::Below;
         self
     }
 
     /// Centers the text on the point in both directions.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis::Label;
+    ///
+    /// let share = Label::new("38%").at((150.0, 150.0)).centered();
+    /// ```
     pub fn centered(mut self) -> Self {
         self.placement = Placement::Centered;
         self
     }
 
     /// Sets the text color.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis::Label;
+    ///
+    /// let warning = Label::new("Over budget").color(gpui::red());
+    /// ```
     pub fn color(mut self, color: impl Into<Hsla>) -> Self {
         self.color = Some(color.into());
         self
     }
 
     /// Sets the font size in pixels.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis::Label;
+    ///
+    /// let title = Label::new("Daily closes").size(18.0);
+    /// ```
     pub fn size(mut self, size: f64) -> Self {
         self.size = Some(size);
         self
