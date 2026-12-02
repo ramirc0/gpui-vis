@@ -10,7 +10,8 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use gpui::{AnyView, App, AppContext, Context, IntoElement, Render, Task, Window};
 use gpui_vis::{
-    Circle, Label, Margin, Point, Raster, Theme, axis, chart, grid, nearest_point, palette,
+    Circle, Label, Margin, Point, PointGrid, Raster, Rect, Theme, axis, chart, grid, nearest_point,
+    palette,
     raster::{Coverage, Painting, bgra},
     scale,
     stats::Density2d,
@@ -46,6 +47,8 @@ struct BenchmarkDotsExample {
 #[derive(Clone)]
 struct Data {
     points: Arc<[(f64, f64)]>,
+    /// The points by place, so that an image takes only the ones in view.
+    grid: Arc<PointGrid>,
     /// The least and greatest x, then y, found once because the points are many.
     extent: ((f64, f64), (f64, f64)),
     look: Look,
@@ -60,14 +63,22 @@ enum Look {
     Heat(Arc<[[u8; 4]]>),
 }
 
-/// The view an image was made for, where each point lies in it, and the image's pixels. It is made on any thread.
-type Built = (View, Vec<Point>, Painting);
+/// The view an image was made for, the points in it, and the image's pixels. It is made on any thread.
+type Built = (View, InView, Painting);
+
+/// The points an image shows.
+struct InView {
+    /// Which points they are, ascending.
+    indices: Vec<usize>,
+    /// Where each lies in the plot.
+    dots: Vec<Point>,
+}
 
 /// The dots as last drawn.
 #[derive(Clone)]
 struct Drawn {
     view: View,
-    dots: Rc<[Point]>,
+    points: Rc<InView>,
     raster: Raster,
 }
 
@@ -146,6 +157,7 @@ impl Data {
         });
         Self {
             points: points.into(),
+            grid: Arc::new(PointGrid::new(points.iter().copied(), 256)),
             extent,
             look,
         }
@@ -165,11 +177,20 @@ impl Data {
         )
     }
 
-    /// Returns where each point lies in the plot of `view` and the pixels of the dots for it.
+    /// Returns the points that `view` shows and the pixels of their dots.
     fn painted(&self, view: View) -> Built {
         let (x, y) = self.scales(view.zoom, view.size);
-        let place = |point: &(f64, f64)| Point::new(x.at(point.0), y.at(point.1));
-        let dots: Vec<Point> = self.points.iter().map(place).collect();
+        // A dot whose center lies just past the image still reaches into it.
+        let reach = radius(view.zoom);
+        let shown = view.extent().inflate(reach, reach);
+        let value = |across: f64, down: f64| Point::new(x.invert(across), y.invert(down));
+        let area = Rect::from_points(value(shown.x0, shown.y0), value(shown.x1, shown.y1));
+        let indices = self.grid.indices_near(area);
+        let place = |index: &usize| {
+            let point = self.points[*index];
+            Point::new(x.at(point.0), y.at(point.1))
+        };
+        let dots: Vec<Point> = indices.iter().map(place).collect();
         let (columns, rows) = view.pixels();
         let centers = dots.iter().map(|dot| view.in_pixels(*dot));
         let radius = radius(view.zoom) * view.pixels_per_unit();
@@ -181,11 +202,12 @@ impl Data {
             }
             Look::Heat(colors) => {
                 let mut painting = Painting::new(columns, rows);
-                painting.add_discs(centers.zip(colors.iter().copied()), radius);
-                painting
+                let colors = indices.iter().map(|index| colors[*index]);
+                painting.add_discs(centers.zip(colors), radius);
+                painting.finished()
             }
         };
-        (view, dots, painting)
+        (view, InView { indices, dots }, painting)
     }
 }
 
@@ -235,7 +257,7 @@ impl Render for BenchmarkDotsExample {
 
             // The first frame has nothing to stretch, so it waits for its image.
             let first = || drawn.borrow().is_none().then(|| data.painted(view));
-            if let Some((made, dots, painting)) = built.take().or_else(first) {
+            if let Some((made, points, painting)) = built.take().or_else(first) {
                 let raster = plot.rasterized(painting);
                 if made
                     == (View {
@@ -247,13 +269,13 @@ impl Render for BenchmarkDotsExample {
                 }
                 drawn.replace(Some(Drawn {
                     view: made,
-                    dots: dots.into(),
+                    points: Rc::new(points),
                     raster,
                 }));
             }
             let Some(Drawn {
                 view: made,
-                dots,
+                points,
                 raster,
             }) = drawn.borrow().clone()
             else {
@@ -266,18 +288,16 @@ impl Render for BenchmarkDotsExample {
             }
             let hovered = plot
                 .pointer()
-                .and_then(|pointer| nearest_point(&dots, pointer, 40.0))
-                .filter(|&index| {
-                    (0.0..=size.0).contains(&dots[index].x)
-                        && (0.0..=size.1).contains(&dots[index].y)
+                .and_then(|pointer| nearest_point(&points.dots, pointer, 40.0))
+                .filter(|&nearest| {
+                    let dot = points.dots[nearest];
+                    (0.0..=size.0).contains(&dot.x) && (0.0..=size.1).contains(&dot.y)
                 });
-            if let Some(index) = hovered {
-                plot.fill(
-                    Circle::new(dots[index], radius(zoom).max(2.0) * 2.0),
-                    orange,
-                );
-                let (x, y) = data.points[index];
-                plot.tooltip(dots[index], format!("x {x:.2}  y {y:.2}"));
+            if let Some(nearest) = hovered {
+                let dot = points.dots[nearest];
+                plot.fill(Circle::new(dot, radius(zoom).max(2.0) * 2.0), orange);
+                let (x, y) = data.points[points.indices[nearest]];
+                plot.tooltip(dot, format!("x {x:.2}  y {y:.2}"));
             }
         })
     }

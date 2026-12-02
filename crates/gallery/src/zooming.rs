@@ -9,10 +9,13 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    time::Instant,
 };
 
 use gpui::{Context, Task};
 use gpui_vis::{Frame, Margin, Point, Raster, Rect, zoom::Transform};
+
+use crate::pace::logs;
 
 /// How far a draft reaches past the plot on each side, as a share of the plot's size.
 const DRAFT_MARGIN: f64 = 0.2;
@@ -146,6 +149,7 @@ impl<B: Send + 'static> Refining<B> {
     ///
     /// `field` finds this value in the page's view. When the build is done,
     /// the page is drawn again, and the build for the view of that moment can start.
+    /// With `GALLERY_LOG` set, each build is logged with the time it took.
     pub fn aim<V: 'static>(
         &mut self,
         view: View,
@@ -158,7 +162,19 @@ impl<B: Send + 'static> Refining<B> {
         }
         self.aimed_at = Some(view);
         self.task = Some(cx.spawn(async move |page, cx| {
-            let built = cx.background_executor().spawn(async move { build() }).await;
+            let timed = async move {
+                let started = Instant::now();
+                (build(), started.elapsed())
+            };
+            let (built, took) = cx.background_executor().spawn(timed).await;
+            if logs() {
+                let kind = if view.draft { "draft" } else { "full" };
+                let took = took.as_secs_f64() * 1000.0;
+                eprintln!(
+                    "built {kind} at zoom {:.2} in {took:.1} ms",
+                    view.zoom.scale
+                );
+            }
             page.update(cx, |page, cx| {
                 let refining = field(page);
                 refining.built.replace(Some(built));
