@@ -814,6 +814,27 @@ enum Item {
     Clip(Option<Rect>),
 }
 
+/// The kinds of item that GPUI draws as one kind of primitive each.
+#[derive(Clone, Copy, PartialEq)]
+enum Batch {
+    Quads,
+    Paths,
+}
+
+impl Item {
+    /// Returns the batch this item can share with its neighbors, if any.
+    ///
+    /// Primitives of one kind keep their order inside a GPUI layer. Text is
+    /// left out, because a line mixes glyphs, emoji and underlines.
+    fn batch(&self) -> Option<Batch> {
+        match self {
+            Item::Quad { .. } => Some(Batch::Quads),
+            Item::Fill { .. } | Item::Stroke { .. } => Some(Batch::Paths),
+            Item::Text { .. } | Item::TurnedText { .. } | Item::Clip(_) => None,
+        }
+    }
+}
+
 impl Recording {
     pub(crate) fn new(theme: Theme, pointer: Option<Point>) -> Self {
         Self {
@@ -866,14 +887,7 @@ impl Recording {
                 size(px(rect.width() as f32), px(rect.height() as f32)),
             )
         };
-        let mut mask = None;
-        for item in std::mem::take(&mut self.items) {
-            if let Item::Clip(clip) = item {
-                mask = clip.as_ref().map(|clip| ContentMask {
-                    bounds: bounds(clip),
-                });
-                continue;
-            }
+        let mut paint = |item: Item, mask: Option<ContentMask<Pixels>>, window: &mut Window| {
             window.with_content_mask(mask, |window| match item {
                 Item::Quad {
                     rect,
@@ -943,6 +957,26 @@ impl Recording {
                 }
                 Item::Clip(_) => {}
             });
+        };
+        let mut mask = None;
+        let mut items = std::mem::take(&mut self.items).into_iter().peekable();
+        while let Some(item) = items.next() {
+            let batch = item.batch();
+            if let Item::Clip(clip) = &item {
+                mask = clip.as_ref().map(|clip| ContentMask {
+                    bounds: bounds(clip),
+                });
+            } else if batch.is_none() {
+                paint(item, mask, window);
+            } else {
+                // GPUI orders each primitive against all others. A layer is ordered once.
+                window.paint_layer(|window| {
+                    paint(item, mask, window);
+                    while let Some(item) = items.next_if(|next| next.batch() == batch) {
+                        paint(item, mask, window);
+                    }
+                });
+            }
         }
         outlines.finish_frame();
     }

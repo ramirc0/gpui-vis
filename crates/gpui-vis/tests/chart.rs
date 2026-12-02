@@ -6,7 +6,7 @@ use gpui::{
     Bounds, Context, Entity, IntoElement, Modifiers, MouseButton, ParentElement, Pixels, Render,
     Styled, TestAppContext, VisualTestContext, Window, div, point, px,
 };
-use gpui_vis::{Drag, Margin, Point, Rect, chart};
+use gpui_vis::{Circle, Drag, Margin, Point, Rect, chart};
 
 /// What the chart's closure saw on each run, and the clicks it was told about.
 #[derive(Default)]
@@ -237,6 +237,40 @@ fn only_what_a_clipped_frame_draws_is_cut_to_it(cx: &mut TestAppContext) {
     assert_eq!(masks[1], [130.0, 60.0, 490.0, 330.0]);
     assert_eq!(masks[0], masks[2]);
     assert!(masks[0][0] <= 0.0 && masks[0][1] <= 0.0);
+}
+
+/// Three overlapping red boxes, then a stroked curve, then a blue box.
+struct Batched;
+
+impl Render for Batched {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        chart(|frame| {
+            for step in 0..3 {
+                let left = 10.0 * f64::from(step);
+                frame.fill(Rect::new(left, 10.0, left + 30.0, 40.0), gpui::red());
+            }
+            frame.stroke(Circle::new((30.0, 25.0), 20.0), gpui::black());
+            frame.fill(Rect::new(20.0, 20.0, 60.0, 60.0), gpui::blue());
+        })
+    }
+}
+
+#[gpui::test]
+fn batched_neighbors_keep_their_sequence_and_stay_below_what_follows(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| Batched);
+    let quads = cx.update(|window, _| window.painted_quads());
+    let lefts = |color: gpui::Hsla| -> Vec<(u32, f32)> {
+        let painted = quads.iter().filter(|quad| quad.background == color.into());
+        painted
+            .map(|quad| (quad.order, quad.bounds.left().0))
+            .collect()
+    };
+    let (red, blue) = (lefts(gpui::red()), lefts(gpui::blue()));
+    assert_eq!(red.len(), 3);
+    assert!(red.iter().all(|(order, _)| *order == red[0].0));
+    assert!(red.is_sorted_by(|before, after| before.1 < after.1));
+    assert_eq!(blue.len(), 1);
+    assert!(blue[0].0 > red[0].0);
 }
 
 /// A chart at (100, 50) whose plot area starts at (130, 60), with a red box as a tooltip.
