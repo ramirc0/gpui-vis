@@ -21,6 +21,7 @@ doc:
 
 test:
     FONTCONFIG_FILE="{{gallery_fonts}}" cargo test -p gpui-vis-layout -p gpui-vis
+    cargo test -p gallery --no-default-features --features screenshot --lib
 
 # Open the gallery window.
 gallery:

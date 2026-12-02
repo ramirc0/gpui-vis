@@ -1,9 +1,11 @@
 //! Example charts for gpui-vis.
 //!
 //! The windowed gallery and the screenshot tool both list their pages from [`examples`].
+//! The windowed gallery also shows what each redraw costs, with [`pace`].
 
 pub mod data;
 pub mod examples;
+pub mod pace;
 
 use gpui::{AnyView, App};
 

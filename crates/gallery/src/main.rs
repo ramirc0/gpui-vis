@@ -1,8 +1,11 @@
-//! The windowed gallery: a list of examples beside the selected one.
+//! The windowed gallery: a list of examples beside the selected one, with its redraw time in the corner.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, cell::RefCell, rc::Rc};
 
-use gallery::{Example, FONT, FONT_FAMILY, examples};
+use gallery::{
+    Example, FONT, FONT_FAMILY, examples,
+    pace::{Pace, readout, timed},
+};
 use gpui::{
     AnyView, App, Bounds, Context, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
     prelude::*, px, rgb, size,
@@ -12,6 +15,7 @@ struct Gallery {
     examples: Vec<Example>,
     selected: usize,
     page: AnyView,
+    pace: Rc<RefCell<Pace>>,
 }
 
 impl Gallery {
@@ -22,12 +26,14 @@ impl Gallery {
             examples,
             selected: 0,
             page,
+            pace: Rc::default(),
         }
     }
 
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
         self.selected = index;
         self.page = (self.examples[index].open)(cx);
+        self.pace.take();
         cx.notify();
     }
 }
@@ -65,7 +71,21 @@ impl Render for Gallery {
                     .border_color(rgb(0xe5e7eb))
                     .children(names),
             )
-            .child(div().flex_1().p_4().child(self.page.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .p_4()
+                    .relative()
+                    .child(timed(self.page.clone(), self.pace.clone()))
+                    .child(
+                        readout(self.pace.clone())
+                            .absolute()
+                            .top_0()
+                            .right_4()
+                            .w(px(160.))
+                            .h_4(),
+                    ),
+            )
     }
 }
 
