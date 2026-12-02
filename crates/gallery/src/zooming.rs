@@ -4,9 +4,10 @@
 //! takes longer than a frame, so the page makes it off the main thread and
 //! draws what it has in the meantime: the last image, stretched to where its
 //! data now lies. While the view moves, the images are drafts, which reach
-//! past the plot. A draft of cells is coarse, and a view that has stopped gets
-//! a full image. A draft of dots is as sharp as the window and stays. See
-//! [`Marks`]. [`Shown`] layers the images.
+//! past the plot and have a quarter of the window's pixels. A view of cells
+//! that has stopped gets a full image. A view of dots keeps its draft, so its
+//! picture is the same moving and at rest. See [`Marks`]. [`Shown`] layers
+//! the images.
 
 use std::{
     cell::{Cell, RefCell},
@@ -23,6 +24,14 @@ use gpui_vis::{
 
 use crate::pace::logs;
 
+/// How far a draft reaches past the plot on each side, as a share of the plot's size.
+const DRAFT_MARGIN: f64 = 0.2;
+/// The pixels of a draft per pixel of the window, along one axis.
+///
+/// A draft of a quarter of the pixels is built within a frame and costs a
+/// third as much to take in. With sharp drafts of dots the laptop had 59 to
+/// 67% of its gesture frames late, and with these 17 to 23%.
+const DRAFT_SHARPNESS: f64 = 0.5;
 /// How far the image of all the data may be magnified when marks have a fixed size. Past this,
 /// a dense region reads as a slab of color where the true picture is separate marks.
 pub const MOST_MAGNIFIED: f64 = 3.0;
@@ -40,7 +49,7 @@ pub struct View {
     pub size: (f64, f64),
     /// See `Frame::scale_factor`.
     pub scale_factor: f64,
-    /// How the marks answer to a zoom, which sets how sharp a draft is.
+    /// How the marks answer to a zoom, which decides how long the image stays true.
     pub marks: Marks,
     /// Whether the image is a draft, which reaches past the plot.
     ///
@@ -52,7 +61,7 @@ pub struct View {
 impl View {
     /// Returns the area the image covers, in the plot's coordinates under [`View::zoom`].
     pub fn extent(&self) -> Rect {
-        let margin = self.margin();
+        let margin = if self.draft { DRAFT_MARGIN } else { 0.0 };
         // In whole pixels, so that the image's pixels fall on the window's.
         let pixels = self.pixels_per_unit();
         let whole = |length: f64| (margin * length * pixels).round() / pixels;
@@ -60,25 +69,9 @@ impl View {
         Rect::new(-across, -down, self.size.0 + across, self.size.1 + down)
     }
 
-    /// Returns how far the image reaches past the plot on each side, as a share of the plot's size.
-    ///
-    /// A draft of dots is as sharp as the window, so its margin costs four
-    /// times the pixels of a margin of cells, and it is half as wide.
-    fn margin(&self) -> f64 {
-        match (self.draft, self.marks) {
-            (false, _) => 0.0,
-            (true, Marks::Fixed) => 0.1,
-            (true, Marks::Scaling) => 0.2,
-        }
-    }
-
     /// Returns how many pixels of the image one unit of the plot spans.
     pub fn pixels_per_unit(&self) -> f64 {
-        let sharpness = match (self.draft, self.marks) {
-            (true, Marks::Scaling) => 0.5,
-            (true, Marks::Fixed) if coarse_dots() => 0.5,
-            _ => 1.0,
-        };
+        let sharpness = if self.draft { DRAFT_SHARPNESS } else { 1.0 };
         self.scale_factor * sharpness
     }
 
@@ -138,15 +131,15 @@ impl View {
     }
 }
 
-/// Returns whether the gallery was started with `GALLERY_COARSE_DOTS` set.
+/// Returns whether the gallery was started with `GALLERY_SHARP_AT_REST` set.
 ///
-/// A draft of dots then has half the window's sharpness, as a draft of cells
-/// has, and a view that has stopped gets a full image. The switch is for one
-/// measurement: whether the size of a dot image is what makes frames late.
-fn coarse_dots() -> bool {
-    static COARSE: LazyLock<bool> =
-        LazyLock::new(|| std::env::var_os("GALLERY_COARSE_DOTS").is_some());
-    *COARSE
+/// A view of dots that has stopped then gets a full image, as a view of
+/// cells always does. Without it the draft stays, so the picture is the same
+/// moving and at rest, at half the window's sharpness.
+fn sharp_at_rest() -> bool {
+    static SHARP: LazyLock<bool> =
+        LazyLock::new(|| std::env::var_os("GALLERY_SHARP_AT_REST").is_some());
+    *SHARP
 }
 
 /// A plot's size and the window's pixels per unit, as the chart's closure last saw them.
@@ -194,9 +187,10 @@ impl<B: Send + 'static> Refining<B> {
     /// Returns the view to build next for `zoom`, given the view of the image the chart shows.
     ///
     /// A view that shows something else gets a draft. Once the draft of the
-    /// current view is shown, the view has stopped. A coarse draft then gets
-    /// its full image. Returns `None` before the first frame and when an
-    /// image of the view as sharp as the window is shown.
+    /// current view is shown, the view has stopped. A draft of cells then
+    /// gets its full image, and a draft of dots does with
+    /// `GALLERY_SHARP_AT_REST`. Returns `None` before the first frame and
+    /// when the view has its last image.
     pub fn next(&self, zoom: PlaneZoom, marks: Marks, shown: Option<View>) -> Option<View> {
         let (size, scale_factor) = self.seen.get()?;
         let draft = View {
@@ -207,10 +201,13 @@ impl<B: Send + 'static> Refining<B> {
             draft: true,
         };
         match self.landed.or(shown) {
-            Some(shown) if shown.shows_what(&draft) => shown.is_coarse().then_some(View {
-                draft: false,
-                ..draft
-            }),
+            Some(shown) if shown.shows_what(&draft) => {
+                let sharpens = marks == Marks::Scaling || sharp_at_rest();
+                (sharpens && shown.is_coarse()).then_some(View {
+                    draft: false,
+                    ..draft
+                })
+            }
             _ => Some(draft),
         }
     }
@@ -279,14 +276,17 @@ pub enum Marks {
     /// Marks keep their size on screen, as dots do. An image is true only at
     /// the zoom it was made for: stretched, its dots are too large or too small.
     ///
-    /// A draft is as sharp as the window, so the picture does not change
-    /// when the view stops. Small dots at half the sharpness read as a blur.
+    /// A view that has stopped keeps its draft, so the picture does not
+    /// change at the stop. A full image there read as a shift from soft to
+    /// sharp over the whole plot, because no older full image stays true
+    /// through a zoom.
     Fixed,
     /// Marks grow with the zoom, as the cells of a heatmap do. A stretched
     /// image is true and only less sharp.
     ///
-    /// A draft has half the window's sharpness, a quarter of the pixels to
-    /// make and upload. A view that has stopped gets a full image.
+    /// A view that has stopped gets a full image. The last one stays on top
+    /// while the view moves, so the change is confined to what a gesture
+    /// brings into view.
     Scaling,
 }
 
@@ -332,8 +332,8 @@ impl Shown {
     /// [`Marks::Scaling`] the full image is on top, so a pan changes the
     /// sharpness only of the strips it brings into view. The draft shows
     /// where the full image does not reach. With [`Marks::Fixed`] the draft
-    /// is on top, because it is the newer image and as sharp. The image of
-    /// all the data shows where neither reaches. No two overlap, so translucent marks keep
+    /// is on top, because it is the newer image. The image of all the data
+    /// shows where neither reaches. No two overlap, so translucent marks keep
     /// their tone.
     pub fn draw(&self, plot: &mut Frame<'_>, zoom: PlaneZoom) {
         let Some(marks) = self.newest.map(|newest| newest.marks) else {
@@ -347,9 +347,12 @@ impl Shown {
             Some((image.raster.clone(), image.view.carried_to(zoom, size)))
         };
         let (full, draft) = (carried(&self.full), carried(&self.draft));
-        let mut layers: Vec<(Raster, Rect)> = match marks {
-            Marks::Fixed => draft.into_iter().chain(full).collect(),
-            Marks::Scaling => full.into_iter().chain(draft).collect(),
+        // Without a full image per stop, the only full image of dots is the first one.
+        // On top, it would make the view at its zoom sharper than at every other.
+        let mut layers: Vec<(Raster, Rect)> = if marks == Marks::Scaling || sharp_at_rest() {
+            full.into_iter().chain(draft).collect()
+        } else {
+            draft.into_iter().chain(full).collect()
         };
         let most_magnified = match marks {
             Marks::Fixed => MOST_MAGNIFIED,
@@ -491,16 +494,14 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_of_dots_is_as_sharp_as_the_window_and_lies_on_its_pixels() {
-        let draft = of_dots(view(PlaneZoom::IDENTITY, true));
-        assert_eq!(draft.pixels(), (1920, 960));
-        assert_eq!(draft.in_pixels(Point::ZERO), Point::new(160.0, 80.0));
-        // A tenth of 801.3 units is 160.26 pixels, which no image can start at.
+    fn a_draft_starts_on_a_whole_pixel() {
+        // A fifth of 803 units is 160.6 pixels of a draft, which no image can start at.
         let odd = View {
-            size: (801.3, 400.0),
-            ..draft
+            size: (803.0, 400.0),
+            ..view(PlaneZoom::IDENTITY, true)
         };
-        assert_eq!(odd.in_pixels(Point::ZERO).x, 160.0);
+        assert_eq!(odd.in_pixels(Point::ZERO).x, 161.0);
+        assert_eq!(of_dots(odd).pixels(), odd.pixels());
     }
 
     #[test]
