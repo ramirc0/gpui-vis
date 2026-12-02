@@ -6,7 +6,7 @@ Low-level visualization components for [GPUI](https://www.gpui.rs), modeled on [
 
 ## Description
 
-gpui-vis supplies the parts of a chart and leaves the composition to you. It has scales, shape generators, axes, grids, legends, tooltips, annotations, brush and zoom. It also lays out hierarchies as trees, dendrograms, treemaps, circle packings and partitions. The math is ported from d3 together with d3's tests.
+gpui-vis supplies the parts of a chart and leaves the composition to you. It has scales, shape generators, axes, grids, legends, tooltips, annotations, brush and zoom. It also lays out hierarchies as trees, dendrograms, treemaps, circle packings and partitions. Flows become sankey and chord diagrams. Samples become bins, box summaries and density curves, and color ramps turn numbers into colors. The math is ported from d3 together with d3's tests.
 
 A chart is one element and one closure. The closure receives a `Frame`, builds scales from the frame's size and draws.
 
@@ -45,8 +45,8 @@ The workspace has three crates.
 
 | Crate | Holds |
 | --- | --- |
-| `gpui-vis-layout` | Scales, number formats, shapes, stacks, pies, Delaunay and Voronoi, zoom and brush math. It does not depend on GPUI. |
-| `gpui-vis` | The chart element, `Frame`, axes, grids, labels, legends, tooltips, annotations, gestures and `XyChart`. It re-exports the layout crate. |
+| `gpui-vis-layout` | Scales, number formats, shapes, stacks, pies, hierarchies, sankey and chord layouts, bins and statistics, Delaunay and Voronoi, zoom and brush math. It does not depend on GPUI. |
+| `gpui-vis` | The chart element, `Frame`, axes, grids, labels, legends, tooltips, annotations, gestures, color palettes and `XyChart`. It re-exports the layout crate. |
 | `gallery` | One page per chart type, as a window or as PNG files. |
 
 ## Getting Started
