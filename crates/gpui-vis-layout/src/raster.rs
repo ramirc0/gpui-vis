@@ -9,8 +9,23 @@
 
 use std::{num::NonZero, ops::Range, sync::Arc, thread};
 
-use kurbo::{Point, Rect};
+use kurbo::{Point, Rect, Vec2};
 
+/// The fewest points that get levels of detail. Fewer are quick to paint one by one.
+const LEAST_FOR_LEVELS: usize = 1 << 21;
+/// The fewest points in a cell that one dot may stand for.
+///
+/// A level is used where a dot's radius reaches at least from the middle of
+/// a cell to its corners, so a dot covers at least 1.57 times the cell.
+/// Four dots at random places in it then leave 0.2% of it bare, so one dot
+/// at their mean place shows what they would.
+const CROWD: usize = 4;
+/// A level has this many cells along each side of the points' extent, as a power of two.
+const COARSEST_LEVEL: u32 = 6;
+/// Past this a level would need a bit per cell for more cells than any chart has points.
+const FINEST_LEVEL: u32 = 14;
+/// The grid in which the points are sorted once for all levels, as a power of two.
+const FINEST_GRID: u32 = 16;
 /// How many times a side of a cell is sampled to find the share a disc covers.
 const SAMPLES: usize = 4;
 /// The fewest discs that are worth more than one thread.
@@ -231,7 +246,7 @@ impl Coverage {
         };
         let centers = centers.into_iter().map(|center| (center.into(), ()));
         let bands = Bands::sorted(placing, centers, std::mem::take(&mut self.corners));
-        self.add(placing, radius, &bands);
+        self.add(placing, radius, &bands, |()| 1.0);
         self.corners = bands.stamps;
     }
 
@@ -262,20 +277,57 @@ impl Coverage {
         let Some(placing) = Placing::of(self.columns, self.rows, radius) else {
             return;
         };
-        self.add(placing, radius, &Placed::new(dots, placing, over));
+        self.add(placing, radius, &Placed::new(dots, placing, over), |()| 1.0);
     }
 
-    /// Adds the discs of `stamps`.
-    fn add(&mut self, placing: Placing, radius: f64, stamps: &impl Stamps<()>) {
+    /// Adds a disc of `radius` cells for each point of `levels`, each counted as often as its weight says.
+    ///
+    /// `over` is as in [`Coverage::add_dots`]. Where the points crowd so
+    /// that their discs cover a small cell whole, one disc is added for
+    /// them with their summed weight, see [`Levels`]. The time this takes
+    /// then follows the cells in view and not the number of points.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::{
+    ///     kurbo::Rect,
+    ///     raster::{Coverage, Levels},
+    /// };
+    ///
+    /// let points = [(15.0, 15.0), (15.0, 15.0), (35.0, 25.0)];
+    /// let levels = Levels::new(points.map(|point| (point, 1.0)), |weights| weights.iter().sum());
+    /// let mut coverage = Coverage::new(4, 3);
+    /// coverage.add_levels(&levels, Rect::new(0.0, 30.0, 40.0, 0.0), 1.0);
+    /// assert_eq!(coverage.cells()[4 + 1], 2.0);
+    /// assert_eq!(coverage.cells()[3], 1.0);
+    /// ```
+    pub fn add_levels(&mut self, levels: &Levels<f32>, over: Rect, radius: f64) {
+        let Some(placing) = Placing::of(self.columns, self.rows, radius) else {
+            return;
+        };
+        let placed = Placed::new(levels.for_discs(placing, over, radius), placing, over);
+        self.add(placing, radius, &placed, |weight| weight);
+    }
+
+    /// Adds the discs of `stamps`, each counted as often as `weight` says for what it carries.
+    fn add<T: Copy>(
+        &mut self,
+        placing: Placing,
+        radius: f64,
+        stamps: &impl Stamps<T>,
+        weight: impl Fn(T) -> f32 + Sync,
+    ) {
         let shares = shares(radius, placing.reach);
         let side = placing.side();
         placing.paint(
             stamps,
             &mut self.cells,
             1,
-            |cells, stamp_row, column, ()| {
+            |cells, stamp_row, column, carried| {
+                let weight = weight(carried);
                 for (cell, share) in cells.iter_mut().zip(&shares[stamp_row * side + column..]) {
-                    *cell += share;
+                    *cell += share * weight;
                 }
             },
         );
@@ -431,6 +483,38 @@ impl Painting {
         let Some(placing) = Placing::of(self.columns, self.rows, radius) else {
             return;
         };
+        self.add(placing, radius, &Placed::new(dots, placing, over));
+    }
+
+    /// Paints a disc of `radius` pixels for each point of `levels`, in its color.
+    ///
+    /// `over` and the order are as in [`Painting::add_dots`]. Where the
+    /// points crowd so that their discs cover a small cell whole, one disc
+    /// is painted for them, in the color [`Levels::new`] merged theirs
+    /// into. The time this takes then follows the cells in view and not
+    /// the number of points.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::{
+    ///     kurbo::Rect,
+    ///     raster::{Levels, Painting},
+    /// };
+    ///
+    /// let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+    /// let levels = Levels::new([((5.0, 5.0), red), ((35.0, 5.0), blue)], |colors| colors[0]);
+    /// let mut painting = Painting::new(4, 1);
+    /// painting.add_levels(&levels, Rect::new(0.0, 10.0, 40.0, 0.0), 0.75);
+    /// let pixels = painting.into_pixels();
+    /// assert_eq!(pixels[..4], red);
+    /// assert_eq!(pixels[12..], blue);
+    /// ```
+    pub fn add_levels(&mut self, levels: &Levels<[u8; 4]>, over: Rect, radius: f64) {
+        let Some(placing) = Placing::of(self.columns, self.rows, radius) else {
+            return;
+        };
+        let dots = levels.for_discs(placing, over, radius);
         self.add(placing, radius, &Placed::new(dots, placing, over));
     }
 
@@ -1282,6 +1366,243 @@ impl<T> Dots<T> {
     }
 }
 
+/// Points with coarser stand-ins for the views in which they crowd.
+///
+/// Twenty million dots take too long to paint one by one, and most of them
+/// change nothing: where dots cover a spot many times over, a few would
+/// show the same. A level lays a grid of cells over the points. A cell with
+/// fewer than four points keeps them as they are, and so does a cell beside
+/// an empty one, so that the outline of the points stays as it is. Any other
+/// cell gets one dot at the mean place of its points, which carries what
+/// `merged` makes of theirs.
+///
+/// [`Coverage::add_levels`] and [`Painting::add_levels`] take the coarsest
+/// level whose cells a disc of the given radius covers from middle to
+/// corner. In such a cell four discs or more leave no gap to see, so the
+/// one disc among them paints what they would. Zoomed in far enough,
+/// no level fits and every point is painted. Fewer than about two million
+/// points get no levels.
+///
+/// # Examples
+///
+/// ```
+/// use gpui_vis_layout::raster::Levels;
+///
+/// let points = [(1.0, 9.0), (2.0, 3.0)];
+/// let counted = Levels::new(points.map(|point| (point, 1.0f32)), |weights| weights.iter().sum());
+/// assert_eq!(counted.len(), 2);
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct Levels<T> {
+    all: Dots<T>,
+    /// The coarsest first.
+    levels: Vec<Thinned<T>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Thinned<T> {
+    /// The width and height of a cell, in the units of the points.
+    cell: (f64, f64),
+    dots: Dots<T>,
+}
+
+impl<T: Copy + Send + Sync> Levels<T> {
+    /// Returns the points with their levels. `merged` gets what the points of a crowded cell carry.
+    ///
+    /// For dots that are counted, the points carry a weight of 1 and
+    /// `merged` sums the weights. For colored dots it returns one color for
+    /// the cell, such as the mean.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::Levels;
+    ///
+    /// let colored = Levels::new([((4.0, 2.0), [255u8, 0, 0, 255])], |colors| colors[0]);
+    /// assert_eq!(colored.len(), 1);
+    /// ```
+    pub fn new(
+        points: impl IntoIterator<Item = (impl Into<Point>, T)>,
+        merged: impl Fn(&[T]) -> T + Sync,
+    ) -> Self {
+        Self::of_at_least(LEAST_FOR_LEVELS, points, merged)
+    }
+
+    fn of_at_least(
+        least: usize,
+        points: impl IntoIterator<Item = (impl Into<Point>, T)>,
+        merged: impl Fn(&[T]) -> T + Sync,
+    ) -> Self {
+        let points: Vec<(Point, T)> = points
+            .into_iter()
+            .map(|(point, carried)| (point.into(), carried))
+            .filter(|(point, _)| point.is_finite())
+            .collect();
+        let levels = if points.len() < least {
+            Vec::new()
+        } else {
+            Self::levels_of(&points, &merged)
+        };
+        Self {
+            all: Dots::new(points),
+            levels,
+        }
+    }
+
+    fn levels_of(points: &[(Point, T)], merged: &(impl Fn(&[T]) -> T + Sync)) -> Vec<Thinned<T>> {
+        let extent = points.iter().fold(
+            Rect::from_points(points[0].0, points[0].0),
+            |extent, (point, _)| extent.union_pt(*point),
+        );
+        let fits = u32::try_from(points.len()).is_ok();
+        if !(extent.width() > 0.0 && extent.height() > 0.0 && fits) {
+            return Vec::new();
+        }
+        // The cell of the finest grid that a point lies in, with the bits of its column and
+        // row in turn. Sorted by that, the points of a cell of any coarser grid lie in one run.
+        let finest = f64::from(1u32 << FINEST_GRID);
+        let along = |value: f64, start: f64, length: f64| {
+            (((value - start) / length * finest) as u32).min((1 << FINEST_GRID) - 1)
+        };
+        let cell_of = |point: Point| {
+            let column = along(point.x, extent.x0, extent.width());
+            let row = along(point.y, extent.y0, extent.height());
+            (spread(column) | spread(row) << 1) as u32
+        };
+        let mut by_cell: Vec<(u32, u32)> = points
+            .iter()
+            .enumerate()
+            .map(|(index, (point, _))| (cell_of(*point), index as u32))
+            .collect();
+        by_cell.sort_unstable();
+        let by_cell = &by_cell;
+
+        let level = |sides: u32| {
+            let shift = 2 * (FINEST_GRID - sides);
+            let cell = (
+                extent.width() / f64::from(1u32 << sides),
+                extent.height() / f64::from(1u32 << sides),
+            );
+            let cell_of = |entry: &(u32, u32)| (entry.0 >> shift) as usize;
+            let runs = || by_cell.chunk_by(|first, second| cell_of(first) == cell_of(second));
+            // One bit per cell, in the order of the sorted cells.
+            let mut occupied = vec![0u64; (1usize << (2 * sides)).div_ceil(64)];
+            for run in runs() {
+                occupied[cell_of(&run[0]) / 64] |= 1 << (cell_of(&run[0]) % 64);
+            }
+            let last = (1i64 << sides) - 1;
+            let surrounded = |cell: usize| {
+                let (column, row) = (
+                    i64::from(gathered(cell as u32)),
+                    i64::from(gathered(cell as u32 >> 1)),
+                );
+                let beside = |across: i64, down: i64| {
+                    let (column, row) = (column + across, row + down);
+                    let inside = (0..=last).contains(&column) && (0..=last).contains(&row);
+                    let cell = (spread(column as u32) | spread(row as u32) << 1) as usize;
+                    inside && occupied[cell / 64] >> (cell % 64) & 1 == 1
+                };
+                (-1..=1).all(|down| (-1..=1).all(|across| beside(across, down)))
+            };
+            let mut dots: Vec<(Point, T)> = Vec::new();
+            let mut crowd: Vec<T> = Vec::new();
+            for run in runs() {
+                // No level with more than half the points is kept, so this one can stop.
+                if dots.len() > points.len() / 2 {
+                    return None;
+                }
+                if run.len() < CROWD || !surrounded(cell_of(&run[0])) {
+                    dots.extend(run.iter().map(|(_, index)| points[*index as usize]));
+                    continue;
+                }
+                crowd.clear();
+                crowd.extend(run.iter().map(|(_, index)| points[*index as usize].1));
+                // The mean place, not the cell's middle: points at one place stay there.
+                let places = run
+                    .iter()
+                    .map(|(_, index)| points[*index as usize].0.to_vec2());
+                let middle = places.fold(Vec2::ZERO, |sum, place| sum + place) / run.len() as f64;
+                dots.push((middle.to_point(), merged(&crowd)));
+            }
+            (dots.len() <= points.len() / 2).then(|| Thinned {
+                cell,
+                dots: Dots::new(dots),
+            })
+        };
+        let level = &level;
+        let levels: Vec<Option<Thinned<T>>> = thread::scope(|scope| {
+            let made: Vec<_> = (COARSEST_LEVEL..=FINEST_LEVEL)
+                .map(|sides| scope.spawn(move || level(sides)))
+                .collect();
+            let made = made.into_iter().map(|level| level.join());
+            made.map(|level| level.expect("the caller's merge does not panic"))
+                .collect()
+        });
+        levels.into_iter().map_while(|level| level).collect()
+    }
+
+    /// Returns the dots to paint as discs of `radius` cells in a grid that spans `over`.
+    ///
+    /// They are those of the coarsest level whose cells such a disc covers
+    /// from the middle to the corners, or all the points when no level has
+    /// cells that small.
+    fn for_discs(&self, placing: Placing, over: Rect, radius: f64) -> &Dots<T> {
+        let across = placing.columns as f64 / (over.x1 - over.x0);
+        let down = placing.rows as f64 / (over.y1 - over.y0);
+        let covered = |level: &&Thinned<T>| {
+            0.5 * (level.cell.0 * across).hypot(level.cell.1 * down) <= radius
+        };
+        let level = self.levels.iter().find(covered);
+        level.map_or(&self.all, |level| &level.dots)
+    }
+}
+
+impl<T> Levels<T> {
+    /// Returns the number of points.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::Levels;
+    ///
+    /// assert_eq!(Levels::new([((0.0, 0.0), ())], |_| ()).len(), 1);
+    /// ```
+    pub fn len(&self) -> usize {
+        self.all.len()
+    }
+
+    /// Returns whether there is no point.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::Levels;
+    ///
+    /// assert!(Levels::new([((f64::NAN, 0.0), ())], |_| ()).is_empty());
+    /// ```
+    pub fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+}
+
+/// Returns the low 16 bits with a zero bit after each, to weave a column and a row into one number.
+fn spread(bits: u32) -> u64 {
+    let mut bits = u64::from(bits);
+    bits = (bits | bits << 8) & 0x00ff_00ff;
+    bits = (bits | bits << 4) & 0x0f0f_0f0f;
+    bits = (bits | bits << 2) & 0x3333_3333;
+    (bits | bits << 1) & 0x5555_5555
+}
+
+/// Returns every other bit, the lowest first. It undoes [`spread`].
+fn gathered(bits: u32) -> u32 {
+    let mut bits = u64::from(bits) & 0x5555_5555;
+    bits = (bits | bits >> 1) & 0x3333_3333;
+    bits = (bits | bits >> 2) & 0x0f0f_0f0f;
+    bits = (bits | bits >> 4) & 0x00ff_00ff;
+    ((bits | bits >> 8) & 0xffff) as u32
+}
+
 /// Dots as they fall in a grid that spans a part of their plane.
 struct Placed<'a, T> {
     dots: &'a Dots<T>,
@@ -1560,6 +1881,145 @@ mod tests {
         coverage.add_dots(&dots, Rect::new(0.0, 4.0, 0.0, 0.0), 2.0);
         coverage.add_dots(&dots, Rect::new(0.0, 4.0, 4.0, 4.0), 2.0);
         assert_eq!(total(&coverage), 0.0);
+    }
+
+    /// Points that thin out from a middle, with no two at one place.
+    fn scattered() -> Vec<Point> {
+        let mut state = 12345u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut bell = move || next() + next() + next() - 1.5;
+        (0..3 * DISCS_PER_THREAD)
+            .map(|_| Point::new(105.0 + 80.0 * bell(), 103.0 + 60.0 * bell()))
+            .collect()
+    }
+
+    fn counted(points: &[Point]) -> Levels<f32> {
+        let weighted = points.iter().map(|point| (*point, 1.0));
+        Levels::of_at_least(0, weighted, |weights| weights.iter().sum())
+    }
+
+    #[test]
+    fn few_points_get_no_levels_and_add_what_their_dots_add() {
+        let points = clustered();
+        let levels = Levels::new(points.iter().map(|point| (*point, 1.0)), |weights| {
+            weights.iter().sum()
+        });
+        assert!(levels.levels.is_empty());
+        let over = Rect::new(-20.0, 203.0, 230.0, 3.0);
+        let mut by_level = Coverage::new(400, 300);
+        by_level.add_levels(&levels, over, 6.0);
+        let mut one_by_one = Coverage::new(400, 300);
+        one_by_one.add_dots(
+            &Dots::new(points.iter().map(|point| (*point, ()))),
+            over,
+            6.0,
+        );
+        assert_eq!(by_level, one_by_one);
+    }
+
+    #[test]
+    fn a_level_merges_a_crowd_among_neighbors_and_keeps_every_other_point() {
+        // The coarsest grid has cells of 1 by 1 here. A hundred points crowd one cell, each of
+        // the eight cells around it holds a point, and five more crowd a cell that stands alone.
+        let mut points = vec![Point::new(0.0, 0.0), Point::new(64.0, 64.0)];
+        let crowd = |count: u32, x: f64, y: f64| {
+            (0..count).map(move |step| Point::new(x + 0.004 * f64::from(step), y))
+        };
+        points.extend(crowd(100, 10.1, 20.5));
+        points.extend(crowd(5, 40.1, 50.5));
+        let around = (-1..=1).flat_map(|down| (-1..=1).map(move |across| (across, down)));
+        let around = around.filter(|offset| *offset != (0, 0));
+        points
+            .extend(around.map(|(across, down)| {
+                Point::new(10.5 + f64::from(across), 20.5 + f64::from(down))
+            }));
+        let levels =
+            Levels::of_at_least(0, points.iter().map(|point| (*point, 1.0f32)), |weights| {
+                weights.iter().sum()
+            });
+        let coarsest = &levels.levels[0];
+        assert_eq!(coarsest.cell, (1.0, 1.0));
+        assert_eq!(coarsest.dots.len(), points.len() - 99);
+        let merged: Vec<usize> = (0..coarsest.dots.len())
+            .filter(|rank| coarsest.dots.carried[*rank] > 1.0)
+            .collect();
+        let [merged] = merged[..] else {
+            panic!("one cell is merged, not {}", merged.len());
+        };
+        // The mean place, not the cell's middle.
+        assert!((coarsest.dots.xs[merged] - 10.298).abs() < 1e-12);
+        assert_eq!(coarsest.dots.ys[merged], 20.5);
+        assert_eq!(coarsest.dots.carried[merged], 100.0);
+    }
+
+    #[test]
+    fn every_level_stands_for_all_the_points_and_none_has_more_than_half_of_them() {
+        let points = scattered();
+        let levels = counted(&points);
+        assert!(levels.levels.len() > 1);
+        for level in &levels.levels {
+            let stood_for: f32 = level.dots.carried.iter().sum();
+            assert_eq!(stood_for as usize, points.len());
+            assert!(level.dots.len() <= points.len() / 2);
+        }
+        let sizes: Vec<usize> = levels.levels.iter().map(|level| level.dots.len()).collect();
+        assert!(sizes.is_sorted());
+    }
+
+    #[test]
+    fn a_view_takes_the_coarsest_level_whose_cells_a_disc_covers() {
+        let points = scattered();
+        let levels = counted(&points);
+        let placing = |radius: f64| Placing::of(400, 300, radius).unwrap();
+        // A cell of the coarsest level is under 6.2 by 5 pixels here, 4 pixels from middle to corner.
+        let over = Rect::new(-20.0, 203.0, 230.0, 3.0);
+        let cell_of = |radius: f64| {
+            let dots = levels.for_discs(placing(radius), over, radius);
+            let mut all = levels.levels.iter();
+            let level = all.find(|level| std::ptr::eq(&level.dots, dots));
+            level.map(|level| level.cell.0)
+        };
+        let coarsest = levels.levels[0].cell.0;
+        assert_eq!(cell_of(4.5), Some(coarsest));
+        assert_eq!(cell_of(2.5), Some(coarsest / 2.0));
+        assert_eq!(cell_of(1e-3), None);
+    }
+
+    #[test]
+    fn a_level_covers_what_the_points_cover() {
+        let points = scattered();
+        let levels = counted(&points);
+        let over = Rect::new(-20.0, 203.0, 230.0, 3.0);
+        let covered = |coverage: &Coverage| -> Vec<bool> {
+            coverage.cells().iter().map(|cell| *cell >= 0.5).collect()
+        };
+        for radius in [1.2, 2.5, 4.5] {
+            let mut by_level = Coverage::new(400, 300);
+            by_level.add_levels(&levels, over, radius);
+            let mut one_by_one = Coverage::new(400, 300);
+            one_by_one.add_dots(
+                &Dots::new(points.iter().map(|point| (*point, ()))),
+                over,
+                radius,
+            );
+            assert_ne!(by_level, one_by_one);
+            let (level, all) = (covered(&by_level), covered(&one_by_one));
+            let differing = level
+                .iter()
+                .zip(&all)
+                .filter(|(level, all)| level != all)
+                .count();
+            let filled = all.iter().filter(|covered| **covered).count();
+            assert!(
+                differing * 100 < filled,
+                "{differing} of {filled} at radius {radius}"
+            );
+        }
     }
 
     #[test]

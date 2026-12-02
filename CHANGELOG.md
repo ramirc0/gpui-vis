@@ -19,7 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Delaunay triangulation and Voronoi cells.
   - `search::PointGrid`, which finds the points near an area without a look at the rest.
   - Zoom transforms and a one-dimensional brush. `zoom::Transform` can stop at a scale limit and at the content's edges. `zoom::PlaneZoom` has a scale per axis.
-  - `raster::Coverage`, `raster::Painting` and `raster::Cells`, which make the pixels of dots and of grids of cells without a window. `Cells` holds numbers with coarser copies of itself, so a grid of hundreds of millions of cells paints in the time its pixels take. `raster::Ramp` colors it, and `raster::Aggregate` picks the mean, the greatest or the least of the cells in a pixel. `raster::Dots` holds points sorted by y, which `Coverage::add_dots` and `Painting::add_dots` paint for any view on several threads.
+  - `raster::Coverage`, `raster::Painting` and `raster::Cells`, which make the pixels of dots and of grids of cells without a window. `Cells` holds numbers with coarser copies of itself, so a grid of hundreds of millions of cells paints in the time its pixels take. `raster::Ramp` colors it, and `raster::Aggregate` picks the mean, the greatest or the least of the cells in a pixel. `raster::Dots` holds points sorted by y, which `Coverage::add_dots` and `Painting::add_dots` paint for any view on several threads. `raster::Levels` adds coarser stand-ins where points crowd, so that `add_levels` paints twenty million points in the time of one million.
   - A word cloud of rectangles after d3-cloud.
 - `gpui-vis`, the GPUI components.
   - `chart`, an element that draws through a `Frame` in a closure.
