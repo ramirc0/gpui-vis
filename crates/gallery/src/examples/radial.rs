@@ -3,7 +3,7 @@
 use std::f64::consts::TAU;
 
 use gpui::{AnyView, App, AppContext, Context, IntoElement, Render, Window};
-use gpui_vis::{Circle, Curve, Label, Line, Stroke, chart, scale, shape};
+use gpui_vis::{Circle, Curve, Label, Line, Point, Stroke, chart, scale, shape};
 
 use crate::data::{MONTHS, climates};
 
@@ -20,29 +20,27 @@ impl Render for RadialExample {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         chart(|frame| {
             let climates = climates();
-            let center = frame.center().to_vec2();
             let outer = (frame.width().min(frame.height()) / 2.0 - 36.0).max(0.0);
+            let mut frame = frame.translated(frame.center());
             let radius = scale::Linear::new([-5.0, 30.0], (outer * 0.2, outer));
             let angle = |month: usize| month as f64 / 12.0 * TAU;
-            let at = |month: usize, degrees: f64| {
-                shape::polar(angle(month), radius.at(degrees)) + center
-            };
+            let at = |month: usize, degrees: f64| shape::polar(angle(month), radius.at(degrees));
             let (grid, axis) = (frame.theme().grid, frame.theme().axis);
 
             for tick in radius.ticks(4) {
-                frame.stroke(Circle::new(center.to_point(), tick.position), grid);
+                frame.stroke(Circle::new(Point::ORIGIN, tick.position), grid);
             }
             for (month, name) in MONTHS.into_iter().enumerate() {
                 let turn = angle(month);
                 frame.stroke(
                     Line::new(
-                        shape::polar(turn + TAU / 24.0, outer * 0.2) + center,
-                        shape::polar(turn + TAU / 24.0, outer) + center,
+                        shape::polar(turn + TAU / 24.0, outer * 0.2),
+                        shape::polar(turn + TAU / 24.0, outer),
                     ),
                     grid,
                 );
                 let upright = turn.cos() >= -1e-9;
-                let label = Label::new(name).at(shape::polar(turn, outer + 8.0) + center);
+                let label = Label::new(name).at(shape::polar(turn, outer + 8.0));
                 frame.draw(if upright {
                     label.above().rotated(turn.to_degrees())
                 } else {
@@ -69,7 +67,7 @@ impl Render for RadialExample {
                 let row = (index as f64 - 0.5) * 18.0;
                 frame.draw(
                     Label::new(climate.city)
-                        .at(frame.center() + (0.0, row))
+                        .at((0.0, row))
                         .color(color)
                         .centered(),
                 );
@@ -77,7 +75,7 @@ impl Render for RadialExample {
             for tick in radius.ticks(4) {
                 frame.draw(
                     Label::new(format!("{}°C", tick.label))
-                        .at(shape::polar(angle(0), tick.position) + center)
+                        .at(shape::polar(angle(0), tick.position))
                         .size(10.0)
                         .color(axis)
                         .centered(),

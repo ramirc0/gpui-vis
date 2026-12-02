@@ -5,7 +5,9 @@ use std::f64::consts::TAU;
 use gpui::{
     AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div,
 };
-use gpui_vis::{Circle, Curve, Label, Legend, Line, Stroke, Swatch, Theme, chart, scale, shape};
+use gpui_vis::{
+    Circle, Curve, Label, Legend, Line, Point, Stroke, Swatch, Theme, chart, scale, shape,
+};
 
 use crate::data::{TRAITS, shoe_scores};
 
@@ -23,12 +25,11 @@ impl Render for RadarExample {
             .swatch(Swatch::Circle)
             .vertical();
         let radar = chart(|frame| {
-            let center = frame.center().to_vec2();
             let outer = (frame.width().min(frame.height()) / 2.0 - 40.0).max(0.0);
+            let mut frame = frame.translated(frame.center());
             let radius = scale::Linear::new([0.0, 10.0], (0.0, outer));
             let angle = |spoke: usize| spoke as f64 / TRAITS.len() as f64 * TAU;
-            let at =
-                |spoke: usize, score: f64| shape::polar(angle(spoke), radius.at(score)) + center;
+            let at = |spoke: usize, score: f64| shape::polar(angle(spoke), radius.at(score));
             let spokes = 0..TRAITS.len();
             let grid = frame.theme().grid;
 
@@ -37,9 +38,9 @@ impl Render for RadarExample {
                 frame.stroke(shape::line(ring, Curve::LinearClosed), grid);
             }
             for (spoke, name) in TRAITS.into_iter().enumerate() {
-                frame.stroke(Line::new(center.to_point(), at(spoke, 10.0)), grid);
+                frame.stroke(Line::new(Point::ORIGIN, at(spoke, 10.0)), grid);
                 let tip = shape::polar(angle(spoke), outer + 10.0);
-                let label = Label::new(name).at(tip + center);
+                let label = Label::new(name).at(tip);
                 frame.draw(if tip.x.abs() < 1.0 && tip.y < 0.0 {
                     label.above()
                 } else if tip.x.abs() < 1.0 {
