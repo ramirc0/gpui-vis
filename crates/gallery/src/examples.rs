@@ -6,6 +6,7 @@ pub mod axes;
 pub mod bars;
 pub mod benchmark;
 pub mod benchmark_dots;
+pub mod benchmark_heatmap;
 pub mod box_violin;
 pub mod brush;
 pub mod chord;

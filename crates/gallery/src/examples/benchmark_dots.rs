@@ -1,15 +1,19 @@
 //! A scatter plot of 1,000,000 dots, to show what a redraw costs. Scroll or pinch to zoom, drag to pan.
 //!
-//! The dots are one image, made again only when the zoom or the size changes. A pointer move draws the same image.
+//! The dots are one image. A pointer move draws the same image. While a zoom or a pan lasts, the page
+//! stretches the image it has, and it makes a sharp one when the view rests.
 
 use std::{cell::RefCell, rc::Rc};
 
-use gpui::{AnyView, App, AppContext, Context, IntoElement, Render, Window};
+use gpui::{AnyView, App, AppContext, Context, IntoElement, Render, Task, Window};
 use gpui_vis::{
     Circle, Margin, Point, Raster, axis, chart, grid, nearest_point, scale, zoom::Transform,
 };
 
-use crate::data::clustered_points;
+use crate::{
+    data::{clustered_points, roessler_attractor},
+    zooming::{after_rest, carried},
+};
 
 const MARGIN: Margin = Margin {
     top: 24.0,
@@ -22,7 +26,12 @@ struct BenchmarkDotsExample {
     points: Rc<[(f64, f64)]>,
     /// The least and greatest x, then y, found once because the points are many.
     extent: ((f64, f64), (f64, f64)),
+    /// How opaque one dot is.
+    opacity: f32,
     zoom: Transform,
+    /// Whether the view has held still since the zoom last changed.
+    rested: bool,
+    rest: Option<Task<()>>,
     drawn: Rc<RefCell<Option<Drawn>>>,
 }
 
@@ -36,9 +45,17 @@ struct Drawn {
     raster: Raster,
 }
 
-/// Opens the page.
+/// Opens the page with two loose clusters.
 pub fn open(cx: &mut App) -> AnyView {
-    let points = clustered_points(1_000_000);
+    opened(clustered_points(1_000_000), 0.15, cx)
+}
+
+/// Opens the page with the Rössler attractor, the example of jupyter-scatter.
+pub fn open_roessler(cx: &mut App) -> AnyView {
+    opened(roessler_attractor(1_000_000), 0.06, cx)
+}
+
+fn opened(points: Rc<[(f64, f64)]>, opacity: f32, cx: &mut App) -> AnyView {
     let widened = |extent: (f64, f64), value: f64| (extent.0.min(value), extent.1.max(value));
     let nothing = (f64::INFINITY, f64::NEG_INFINITY);
     let extent = points.iter().fold((nothing, nothing), |(x, y), point| {
@@ -47,7 +64,10 @@ pub fn open(cx: &mut App) -> AnyView {
     let example = BenchmarkDotsExample {
         points,
         extent,
+        opacity,
         zoom: Transform::IDENTITY,
+        rested: true,
+        rest: None,
         drawn: Rc::default(),
     };
     cx.new(|_| example).into()
@@ -56,10 +76,12 @@ pub fn open(cx: &mut App) -> AnyView {
 impl Render for BenchmarkDotsExample {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (points, extent, zoom) = (self.points.clone(), self.extent, self.zoom);
-        let drawn = self.drawn.clone();
+        let (opacity, rested, drawn) = (self.opacity, self.rested, self.drawn.clone());
         let on_zoom = cx.listener(|this, next: &Transform, _, cx| {
             if (0.5..=400.0).contains(&next.scale) {
                 this.zoom = *next;
+                this.rested = false;
+                this.rest = Some(after_rest(cx, |this: &mut Self| this.rested = true));
                 cx.notify();
             }
         });
@@ -75,37 +97,48 @@ impl Render for BenchmarkDotsExample {
             let (blue, orange) = (plot.theme().palette[0], plot.theme().palette[2]);
             // Dots grow as the view closes in, up to a size that is easy to point at.
             let radius = (0.75 * zoom.scale.sqrt()).clamp(0.75, 3.0);
+            let size = (plot.width(), plot.height());
 
-            let made_for = (zoom, (plot.width(), plot.height()));
-            let kept = drawn.borrow().clone();
+            plot.draw(grid::rows(&y));
+            plot.draw(grid::columns(&x));
+            plot.draw(axis::bottom(&x));
+            plot.draw(axis::left(&y));
+
+            let kept = drawn
+                .borrow()
+                .clone()
+                .filter(|kept| kept.made_for.1 == size);
+            if let Some(kept) = kept
+                .as_ref()
+                .filter(|kept| kept.made_for.0 != zoom && !rested)
+            {
+                let area = carried(kept.made_for.0, zoom, size);
+                plot.clipped().draw(kept.raster.stretched_over(area));
+                plot.on_zoom(zoom, on_zoom);
+                return;
+            }
             let Drawn { dots, raster, .. } = kept
-                .filter(|drawn| drawn.made_for == made_for)
+                .filter(|kept| kept.made_for.0 == zoom)
                 .unwrap_or_else(|| {
                     let place = |point: &(f64, f64)| Point::new(x.at(point.0), y.at(point.1));
                     let dots: Rc<[Point]> = points.iter().map(place).collect();
-                    let raster =
-                        plot.rasterized_dots(dots.iter().copied(), radius, blue.opacity(0.15));
+                    let fill = blue.opacity(opacity);
+                    let raster = plot.rasterized_dots(dots.iter().copied(), radius, fill);
                     let made = Drawn {
-                        made_for,
+                        made_for: (zoom, size),
                         dots,
                         raster,
                     };
                     drawn.replace(Some(made.clone()));
                     made
                 });
-
-            plot.draw(grid::rows(&y));
-            plot.draw(grid::columns(&x));
-            plot.draw(axis::bottom(&x));
-            plot.draw(axis::left(&y));
             plot.draw(&raster);
-            let (width, height) = (plot.width(), plot.height());
             let hovered = plot
                 .pointer()
                 .and_then(|pointer| nearest_point(&dots, pointer, 40.0))
                 .filter(|&index| {
-                    (0.0..=width).contains(&dots[index].x)
-                        && (0.0..=height).contains(&dots[index].y)
+                    (0.0..=size.0).contains(&dots[index].x)
+                        && (0.0..=size.1).contains(&dots[index].y)
                 });
             if let Some(index) = hovered {
                 plot.fill(Circle::new(dots[index], radius.max(2.0) * 2.0), orange);

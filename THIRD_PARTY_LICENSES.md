@@ -139,6 +139,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## jupyter-scatter
+
+The gallery's Rössler attractor points follow the `roesslerAttractor` function of jupyter-scatter's example notebook: the same parameters, step, starting point and scaling. jupyter-scatter is licensed under the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
+
+```
+Copyright 2021 Fritz Lekschas
+```
+
 ## Hanken Grotesk
 
 The gallery bundles Hanken Grotesk Regular for its screenshots. The font is under the SIL Open Font License 1.1. See `crates/gallery/assets/fonts/OFL.txt`.

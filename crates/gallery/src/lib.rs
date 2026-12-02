@@ -6,6 +6,7 @@
 pub mod data;
 pub mod examples;
 pub mod pace;
+pub mod zooming;
 
 use gpui::{AnyView, App};
 
@@ -249,6 +250,16 @@ pub fn examples() -> Vec<Example> {
         Example {
             name: "benchmark-dots",
             open: examples::benchmark_dots::open,
+            pointer: Pointer::Hover(560.0, 300.0),
+        },
+        Example {
+            name: "benchmark-roessler",
+            open: examples::benchmark_dots::open_roessler,
+            pointer: Pointer::Hover(560.0, 300.0),
+        },
+        Example {
+            name: "benchmark-heatmap",
+            open: examples::benchmark_heatmap::open,
             pointer: Pointer::Hover(560.0, 300.0),
         },
     ]
