@@ -19,8 +19,21 @@ pub struct Example {
     pub name: &'static str,
     /// Creates the page's view.
     pub open: fn(&mut App) -> AnyView,
-    /// A pointer position, relative to the page, for a second screenshot that shows hover.
-    pub hover: Option<(f32, f32)>,
+    /// What the pointer does for the page's second screenshot.
+    pub pointer: Pointer,
+}
+
+/// What the pointer does on a page before its second screenshot. Positions are relative to the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pointer {
+    /// Nothing. The page has one screenshot.
+    Away,
+    /// Rests at a position. The screenshot is `<name>-hover.png`.
+    Hover(f32, f32),
+    /// Presses the left button at the first position and moves to the second. The screenshot is `<name>-drag.png`.
+    Drag((f32, f32), (f32, f32)),
+    /// Scrolls up at a position by a number of pixels. The screenshot is `<name>-scroll.png`.
+    Scroll((f32, f32), f32),
 }
 
 /// Returns every gallery page, in display order.
@@ -29,102 +42,132 @@ pub fn examples() -> Vec<Example> {
         Example {
             name: "line",
             open: examples::line::open,
-            hover: Some((420.0, 200.0)),
+            pointer: Pointer::Hover(420.0, 200.0),
         },
         Example {
             name: "area",
             open: examples::area::open,
-            hover: None,
+            pointer: Pointer::Away,
         },
         Example {
             name: "curves",
             open: examples::curves::open,
-            hover: None,
+            pointer: Pointer::Away,
         },
         Example {
             name: "radial",
             open: examples::radial::open,
-            hover: None,
+            pointer: Pointer::Away,
         },
         Example {
             name: "radar",
             open: examples::radar::open,
-            hover: None,
+            pointer: Pointer::Away,
         },
         Example {
             name: "bars",
             open: examples::bars::open,
-            hover: Some((300.0, 300.0)),
+            pointer: Pointer::Hover(300.0, 300.0),
         },
         Example {
             name: "grouped",
             open: examples::grouped::open,
-            hover: None,
+            pointer: Pointer::Away,
         },
         Example {
             name: "stacked",
             open: examples::stacked::open,
-            hover: None,
+            pointer: Pointer::Away,
         },
         Example {
             name: "stacked-areas",
             open: examples::stacked_areas::open,
-            hover: Some((700.0, 250.0)),
+            pointer: Pointer::Hover(700.0, 250.0),
         },
         Example {
             name: "streamgraph",
             open: examples::streamgraph::open,
-            hover: None,
+            pointer: Pointer::Away,
         },
         Example {
             name: "dots",
             open: examples::dots::open,
-            hover: Some((560.0, 300.0)),
+            pointer: Pointer::Hover(560.0, 300.0),
         },
         Example {
             name: "donut",
             open: examples::donut::open,
-            hover: Some((560.0, 150.0)),
+            pointer: Pointer::Hover(560.0, 150.0),
         },
         Example {
             name: "radial-bars",
             open: examples::radial_bars::open,
-            hover: None,
+            pointer: Pointer::Away,
         },
         Example {
             name: "glyphs",
             open: examples::glyphs::open,
-            hover: None,
+            pointer: Pointer::Away,
         },
         Example {
             name: "links",
             open: examples::links::open,
-            hover: None,
+            pointer: Pointer::Away,
+        },
+        Example {
+            name: "brush",
+            open: examples::brush::open,
+            pointer: Pointer::Drag((200.0, 200.0), (330.0, 240.0)),
+        },
+        Example {
+            name: "zoom",
+            open: examples::zoom::open,
+            pointer: Pointer::Scroll((300.0, 180.0), 400.0),
+        },
+        Example {
+            name: "drag",
+            open: examples::drag::open,
+            pointer: Pointer::Drag((273.0, 109.0), (520.0, 330.0)),
+        },
+        Example {
+            name: "voronoi",
+            open: examples::voronoi::open,
+            pointer: Pointer::Hover(430.0, 250.0),
+        },
+        Example {
+            name: "annotation",
+            open: examples::annotation::open,
+            pointer: Pointer::Away,
+        },
+        Example {
+            name: "threshold",
+            open: examples::threshold::open,
+            pointer: Pointer::Away,
         },
         Example {
             name: "legend",
             open: examples::legend::open,
-            hover: None,
+            pointer: Pointer::Away,
         },
         Example {
             name: "axes",
             open: examples::axes::open,
-            hover: None,
+            pointer: Pointer::Away,
         },
         Example {
             name: "edges",
             open: examples::edges::open,
-            hover: None,
+            pointer: Pointer::Away,
         },
         Example {
             name: "benchmark-line",
             open: examples::benchmark::open,
-            hover: Some((420.0, 200.0)),
+            pointer: Pointer::Hover(420.0, 200.0),
         },
         Example {
             name: "benchmark-dots",
             open: examples::dots::open_many,
-            hover: Some((560.0, 300.0)),
+            pointer: Pointer::Hover(560.0, 300.0),
         },
     ]
 }

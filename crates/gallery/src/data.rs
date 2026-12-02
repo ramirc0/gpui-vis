@@ -208,6 +208,14 @@ pub fn clustered_points(count: usize) -> Rc<[(f64, f64)]> {
         .collect()
 }
 
+/// Returns `count` invented points spread evenly over the unit square.
+pub fn scattered_points(count: usize) -> Rc<[(f64, f64)]> {
+    let mut sequence = Sequence(11);
+    (0..count)
+        .map(|_| (sequence.next(), sequence.next()))
+        .collect()
+}
+
 /// A city's temperatures over a year, in degrees Celsius.
 pub struct Climate {
     /// The city's name.

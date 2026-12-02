@@ -54,6 +54,8 @@ impl Render for Gallery {
             .font_family(FONT_FAMILY)
             .child(
                 div()
+                    .id("pages")
+                    .overflow_y_scroll()
                     .w(px(180.))
                     .p_2()
                     .flex()

@@ -1,9 +1,9 @@
 //! Renders every gallery example to a PNG without a display.
 //!
-//! Usage: `shots [--compare GOLDENS] [DIRECTORY]`. An example with a hover
-//! position gets a second file, `<name>-hover.png`, taken with the pointer
-//! there. The tool then moves the pointer and prints how long the page takes
-//! to draw again.
+//! Usage: `shots [--compare GOLDENS] [DIRECTORY]`. An example that names a
+//! pointer action gets a second file, such as `<name>-hover.png`, taken after
+//! that action. The tool then repeats the last step of the action and prints
+//! how long the page takes to draw again.
 //!
 //! With `--compare`, each screenshot is checked against the file of the same
 //! name in `GOLDENS`. The tool lists the ones that differ and fails.
@@ -16,11 +16,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gallery::{FONT, FONT_FAMILY, examples};
+use gallery::{FONT, FONT_FAMILY, Pointer, examples};
 use gpui::{
     AnyView, AnyWindowHandle, AppContext, Context, HeadlessAppContext, InputEvent, IntoElement,
-    MouseMoveEvent, ParentElement, PlatformTextSystem, Render, Styled, Window, div, point, px, rgb,
-    size,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PlatformInput, PlatformTextSystem,
+    Render, ScrollDelta, ScrollEvent, Styled, Window, div, point, px, rgb, size,
 };
 use image::RgbaImage;
 
@@ -126,22 +126,67 @@ fn difference(image: &RgbaImage, path: &Path) -> Option<String> {
     (pixels > 0).then(|| format!("differs from its golden in {pixels} pixels"))
 }
 
-/// Returns the median time to build a frame after the pointer moves beside `(x, y)`.
+/// Returns the events that carry out `pointer`, and the stem suffix of the screenshot taken after them.
+///
+/// `step` nudges the last event. Alternating it gives a page something new to draw each time.
+fn action(pointer: Pointer, step: usize) -> (&'static str, Vec<PlatformInput>) {
+    let nudge = (step % 2) as f32;
+    let at = |(x, y): (f32, f32)| point(px(x), px(y));
+    let left = Some(MouseButton::Left);
+    match pointer {
+        Pointer::Away => ("", Vec::new()),
+        Pointer::Hover(x, y) => {
+            let rest = MouseMoveEvent {
+                position: at((x + nudge, y)),
+                ..Default::default()
+            };
+            ("-hover", vec![rest.to_platform_input()])
+        }
+        Pointer::Drag(from, to) => {
+            let press = MouseDownEvent {
+                position: at(from),
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            };
+            let pull = MouseMoveEvent {
+                position: at((to.0 + nudge, to.1)),
+                pressed_button: left,
+                ..Default::default()
+            };
+            (
+                "-drag",
+                vec![press.to_platform_input(), pull.to_platform_input()],
+            )
+        }
+        Pointer::Scroll(position, pixels) => {
+            let turn = ScrollEvent {
+                position: at(position),
+                delta: ScrollDelta::Pixels(point(px(0.), px(pixels * (1.0 - 2.0 * nudge)))),
+                ..Default::default()
+            };
+            ("-scroll", vec![turn.to_platform_input()])
+        }
+    }
+}
+
+/// Returns the median time to build a frame after the last step of `pointer` is repeated.
 ///
 /// The time covers layout, the chart's closure and painting into the scene. It leaves out the GPU.
 fn redraw_time(
     cx: &mut HeadlessAppContext,
     window: AnyWindowHandle,
-    (x, y): (f32, f32),
+    pointer: Pointer,
 ) -> gpui::Result<Duration> {
     let mut times = Vec::with_capacity(REDRAWS);
-    for step in 0..REDRAWS {
+    for step in 1..=REDRAWS {
+        cx.update_window(window, |_, window, cx| {
+            if let Some(last) = action(pointer, step).1.pop() {
+                window.dispatch_event(last, cx);
+            }
+        })?;
+        cx.run_until_parked();
         times.push(cx.update_window(window, |_, window, cx| {
-            let pointer = MouseMoveEvent {
-                position: point(px(x + (step % 2) as f32), px(y)),
-                ..Default::default()
-            };
-            window.dispatch_event(pointer.to_platform_input(), cx);
             let start = Instant::now();
             window.draw(cx).clear(cx);
             start.elapsed()
@@ -182,19 +227,19 @@ fn main() -> gpui::Result<ExitCode> {
         })?;
         shots.save(&mut cx, window.into(), example.name)?;
 
-        if let Some((x, y)) = example.hover {
+        let (suffix, events) = action(example.pointer, 0);
+        if !events.is_empty() {
             cx.update_window(window.into(), |_, window, cx| {
-                let pointer = MouseMoveEvent {
-                    position: point(px(x), px(y)),
-                    ..Default::default()
-                };
-                window.dispatch_event(pointer.to_platform_input(), cx);
+                for event in events {
+                    window.dispatch_event(event, cx);
+                }
             })?;
-            shots.save(&mut cx, window.into(), &format!("{}-hover", example.name))?;
-            let redraw = redraw_time(&mut cx, window.into(), (x, y))?;
+            shots.save(&mut cx, window.into(), &format!("{}{suffix}", example.name))?;
+            let redraw = redraw_time(&mut cx, window.into(), example.pointer)?;
             println!(
-                "{} redraws under the pointer in {:.2} ms",
+                "{} redraws after {} in {:.2} ms",
                 example.name,
+                &suffix[1..],
                 redraw.as_secs_f64() * 1e3
             );
         }
