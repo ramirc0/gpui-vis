@@ -2,7 +2,7 @@
 
 Low-level visualization components for [GPUI](https://www.gpui.rs), modeled on [visx](https://airbnb.io/visx).
 
-![An area chart of a stock price with a tooltip under the pointer](crates/gallery/goldens/xy-chart-hover.png)
+![An area chart of a stock price with a tooltip under the pointer](https://raw.githubusercontent.com/ramirc0/gpui-vis/main/crates/gallery/goldens/xy-chart-hover.png)
 
 ## Description
 
