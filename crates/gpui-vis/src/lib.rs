@@ -29,6 +29,7 @@ mod gesture;
 pub mod grid;
 mod label;
 mod legend;
+pub mod palette;
 mod path_cache;
 mod series;
 mod stroke;
@@ -42,7 +43,9 @@ pub use frame::{Draw, Frame, Margin};
 pub use gesture::Drag;
 pub use gpui_vis_layout::search::{nearest, nearest_point};
 pub use gpui_vis_layout::shape::Curve;
-pub use gpui_vis_layout::{delaunay, format, hierarchy, jiff, scale, shape};
+pub use gpui_vis_layout::{
+    bin, chord, delaunay, format, hierarchy, jiff, sankey, scale, shape, stats,
+};
 pub use kurbo::{self, BezPath, Circle, Line, Point, Rect, RoundedRect, Shape};
 pub use label::Label;
 pub use legend::{Legend, Swatch};
