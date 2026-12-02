@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `Drag::pressed_with` and `LassoDrag::pressed_with`, the modifier keys held when the button went down.
+
+### Changed
+
+- A drag pressed with shift no longer pans in `Frame::on_zoom` and `Frame::on_zoom_along`, so a lasso can take it on the same frame.
+
 ## [0.1.0] - 2026-12-02
 
 ### Added
