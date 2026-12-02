@@ -58,7 +58,7 @@ pub enum Thresholds {
     FreedmanDiaconis,
     /// About this many bins.
     Count(usize),
-    /// These edges, in ascending order. Edges outside the domain are dropped.
+    /// These edges, in any order. Edges outside the domain are dropped.
     Cuts(Vec<f64>),
 }
 
@@ -173,7 +173,11 @@ impl Bins {
         // over rounded edges is not.
         let mut increment = None;
         let mut cuts = match &self.thresholds {
-            Thresholds::Cuts(cuts) => cuts.clone(),
+            Thresholds::Cuts(cuts) => {
+                let mut cuts = cuts.clone();
+                cuts.sort_by(f64::total_cmp);
+                cuts
+            }
             rule => {
                 let count = rule.count(&values, x0, x1);
                 let largest = x1;
@@ -291,6 +295,18 @@ mod tests {
             assert_eq!(rule.count(&[1.0], 1.0, 4.0), 1.0);
             assert_eq!(rule.count(&[], 1.0, 4.0), 1.0);
         }
+    }
+
+    #[test]
+    fn cuts_in_any_order_give_the_bins_of_sorted_cuts() {
+        let data = [1.0, 12.0, 25.0, 38.0];
+        let bins = |cuts: &[f64]| {
+            Bins::new()
+                .thresholds(Thresholds::Cuts(cuts.to_vec()))
+                .of(data, |&value| value)
+        };
+        assert_eq!(bins(&[30.0, 10.0, 20.0]), bins(&[10.0, 20.0, 30.0]));
+        assert!(bins(&[30.0, 10.0, 20.0]).iter().all(|bin| bin.x0 < bin.x1));
     }
 
     #[test]
