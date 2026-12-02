@@ -15,7 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - `shape::thinned`, which keeps at most four points per pixel column of a long line, and `shape::merged`, which joins many shapes into one path.
   - Hierarchies: tree, cluster, treemap, circle packing and partition.
   - Flows: sankey and chord layouts.
-  - Statistics: bins, quantiles, box summaries and density curves.
+  - Statistics: bins, quantiles, box summaries, density curves and `stats::Density2d`, the 2D density of R's `MASS::kde2d`.
   - Delaunay triangulation and Voronoi cells.
   - Zoom transforms and a one-dimensional brush.
   - `raster::Coverage`, a grid that counts the discs over each pixel.

@@ -3,7 +3,11 @@
 //! [`quantile`], [`variance`] and [`deviation`] are after d3-array's
 //! `quantile.js`, `variance.js` and `deviation.js`.
 
+mod density2d;
+
 use std::f64::consts::TAU;
+
+pub use density2d::Density2d;
 
 /// Returns the `p`-quantile of `values` by the R-7 method, which is the
 /// default of R and of spreadsheets. `p` is 0.5 for the median.
