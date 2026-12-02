@@ -9,8 +9,10 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::ops::Range;
 
+mod cluster;
 mod tree;
 
+pub use cluster::Cluster;
 pub use tree::Tree;
 
 /// A tree of data, with a value, a depth and a height for each node.
