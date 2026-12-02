@@ -10,10 +10,12 @@ use std::fmt;
 use std::ops::Range;
 
 mod cluster;
+mod pack;
 mod tree;
 mod treemap;
 
 pub use cluster::Cluster;
+pub use pack::{Pack, enclose, pack_siblings};
 pub use tree::Tree;
 pub use treemap::{Tile, Treemap};
 
