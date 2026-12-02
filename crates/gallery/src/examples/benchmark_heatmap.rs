@@ -40,7 +40,7 @@ struct BenchmarkHeatmapExample {
     zoom: PlaneZoom,
     refining: Refining<Built>,
     /// The images of the cells.
-    shown: Rc<RefCell<Shown<()>>>,
+    shown: Rc<RefCell<Shown>>,
 }
 
 /// The view an image was made for and its pixels. It is made on any thread.
@@ -172,13 +172,13 @@ impl Render for BenchmarkHeatmapExample {
             }
             let first = || shown.is_empty().then(|| painted(cells, &colors, view));
             if let Some((made, painting)) = built.take().or_else(first) {
-                shown.take(made, plot.rasterized(painting), ());
+                shown.take(made, plot.rasterized(painting));
             }
             shown.draw(&mut plot, zoom);
             plot.draw(axis::bottom(&x).title("Column"));
             plot.draw(axis::left(&y).title("Row"));
 
-            let current = shown.image_of(&view).is_some();
+            let current = shown.shows(&view);
             let hovered = plot.pointer().filter(|_| current).and_then(|pointer| {
                 let (column, row) = (x.invert(pointer.x).floor(), y.invert(pointer.y).floor());
                 let inside =

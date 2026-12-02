@@ -22,8 +22,6 @@ use gpui_vis::{
 
 use crate::pace::logs;
 
-/// How far a draft reaches past the plot on each side, as a share of the plot's size.
-const DRAFT_MARGIN: f64 = 0.2;
 /// How far the image of all the data may be magnified when marks have a fixed size. Past this,
 /// a dense region reads as a slab of color where the true picture is separate marks.
 pub const MOST_MAGNIFIED: f64 = 3.0;
@@ -53,12 +51,24 @@ pub struct View {
 impl View {
     /// Returns the area the image covers, in the plot's coordinates under [`View::zoom`].
     pub fn extent(&self) -> Rect {
-        let margin = if self.draft { DRAFT_MARGIN } else { 0.0 };
+        let margin = self.margin();
         // In whole pixels, so that the image's pixels fall on the window's.
         let pixels = self.pixels_per_unit();
         let whole = |length: f64| (margin * length * pixels).round() / pixels;
         let (across, down) = (whole(self.size.0), whole(self.size.1));
         Rect::new(-across, -down, self.size.0 + across, self.size.1 + down)
+    }
+
+    /// Returns how far the image reaches past the plot on each side, as a share of the plot's size.
+    ///
+    /// A draft of dots is as sharp as the window, so its margin costs four
+    /// times the pixels of a margin of cells, and it is half as wide.
+    fn margin(&self) -> f64 {
+        match (self.draft, self.marks) {
+            (false, _) => 0.0,
+            (true, Marks::Fixed) => 0.1,
+            (true, Marks::Scaling) => 0.2,
+        }
     }
 
     /// Returns how many pixels of the image one unit of the plot spans.
@@ -105,7 +115,7 @@ impl View {
             (Marks::Scaling, false) => *grown <= MOST_GROWN,
             (Marks::Scaling, true) => true,
             (Marks::Fixed, false) => (grown - 1.0).abs() <= SAME_SCALE,
-            (Marks::Fixed, true) => *grown * (1.0 + 2.0 * DRAFT_MARGIN) >= 1.0,
+            (Marks::Fixed, true) => *grown * (1.0 + 2.0 * self.margin()) >= 1.0,
         };
         grown.iter().all(holds)
     }
@@ -232,25 +242,21 @@ impl<B: Send + 'static> Refining<B> {
 }
 
 /// What a page has to draw: its last full image, its last draft, and an image of all the data.
-///
-/// `P` is what the page keeps with an image, such as the positions of its points.
-pub struct Shown<P> {
+#[derive(Default)]
+pub struct Shown {
     /// The last full image.
-    full: Option<Image<P>>,
-    draft: Option<Image<P>>,
+    full: Option<Image>,
+    draft: Option<Image>,
     /// The first full image without zoom, which spans all the data.
     whole: Option<Raster>,
     /// The view of the image that came last, for [`Refining::next`].
     newest: Option<View>,
 }
 
-/// An image, the view it was made for, and what the page keeps with it.
-pub struct Image<P> {
-    /// The view the image was made for.
-    pub view: View,
+/// An image and the view it was made for.
+struct Image {
+    view: View,
     raster: Raster,
-    /// What the page keeps with the image.
-    pub kept: P,
 }
 
 /// How a page's marks answer to a zoom, which decides how long an image stays true.
@@ -270,18 +276,7 @@ pub enum Marks {
     Scaling,
 }
 
-impl<P> Default for Shown<P> {
-    fn default() -> Self {
-        Self {
-            full: None,
-            draft: None,
-            whole: None,
-            newest: None,
-        }
-    }
-}
-
-impl<P> Shown<P> {
+impl Shown {
     /// Sets the image of all the data, for a page that makes one of its own.
     pub fn over_all(&mut self, whole: Raster) {
         self.whole = Some(whole);
@@ -298,12 +293,12 @@ impl<P> Shown<P> {
     }
 
     /// Takes in an image made for `view`.
-    pub fn take(&mut self, view: View, raster: Raster, kept: P) {
+    pub fn take(&mut self, view: View, raster: Raster) {
         self.newest = Some(view);
         if view.zoom == PlaneZoom::IDENTITY && !view.draft && self.whole.is_none() {
             self.whole = Some(raster.clone());
         }
-        let image = Some(Image { view, raster, kept });
+        let image = Some(Image { view, raster });
         if view.draft {
             self.draft = image;
         } else {
@@ -311,10 +306,10 @@ impl<P> Shown<P> {
         }
     }
 
-    /// Returns the image that shows what `view` shows, the full one before the draft.
-    pub fn image_of(&self, view: &View) -> Option<&Image<P>> {
-        let images = [&self.full, &self.draft].into_iter().flatten();
-        images.into_iter().find(|image| image.view.shows_what(view))
+    /// Returns whether an image shows what `view` shows.
+    pub fn shows(&self, view: &View) -> bool {
+        let mut images = [&self.full, &self.draft].into_iter().flatten();
+        images.any(|image| image.view.shows_what(view))
     }
 
     /// Draws the images into `plot` under `zoom`, each where its data lies.
@@ -331,7 +326,7 @@ impl<P> Shown<P> {
             return;
         };
         let size = (plot.width(), plot.height());
-        let carried = |image: &Option<Image<P>>| {
+        let carried = |image: &Option<Image>| {
             let image = image
                 .as_ref()
                 .filter(|image| image.view.holds_under(zoom))?;
@@ -484,14 +479,14 @@ mod tests {
     #[test]
     fn a_draft_of_dots_is_as_sharp_as_the_window_and_lies_on_its_pixels() {
         let draft = of_dots(view(PlaneZoom::IDENTITY, true));
-        assert_eq!(draft.pixels(), (2240, 1120));
-        assert_eq!(draft.in_pixels(Point::ZERO), Point::new(320.0, 160.0));
-        // A fifth of 801.3 units is 320.52 pixels, which no image can start at.
+        assert_eq!(draft.pixels(), (1920, 960));
+        assert_eq!(draft.in_pixels(Point::ZERO), Point::new(160.0, 80.0));
+        // A tenth of 801.3 units is 160.26 pixels, which no image can start at.
         let odd = View {
             size: (801.3, 400.0),
             ..draft
         };
-        assert_eq!(odd.in_pixels(Point::ZERO).x, 321.0);
+        assert_eq!(odd.in_pixels(Point::ZERO).x, 160.0);
     }
 
     #[test]
@@ -543,7 +538,7 @@ mod tests {
         };
         let draft = of_dots(view(out(14.5), true));
         assert!(draft.holds_under(out(14.5)));
-        assert!(draft.holds_under(out(11.0)));
+        assert!(draft.holds_under(out(12.5)));
         assert!(draft.holds_under(out(40.0)));
         assert!(!draft.holds_under(out(2.4)));
         // Cells shrink with the view, so their image stays true.

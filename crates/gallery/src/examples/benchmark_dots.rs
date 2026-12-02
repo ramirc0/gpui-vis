@@ -3,16 +3,21 @@
 //! The dots are one image. A pointer move draws the same image. A zoom or a pan asks for a new
 //! image, which is made off the main thread, as are the points when the page opens. Until an
 //! image is there, the page stretches the last one. See `zooming` for drafts and full images.
+//! The hovered dot is looked up among the points near the pointer, whatever the image shows.
 //!
 //! The heat scatter page colors each dot by how dense the points are around it.
 
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
 
 use gpui::{AnyView, App, AppContext, Context, IntoElement, Render, Task, Window};
 use gpui_vis::{
     Circle, Label, Margin, Point, PointGrid, Rect, Theme, axis, chart, grid, nearest_point,
     palette,
-    raster::{Coverage, Painting, bgra},
+    raster::{Coverage, Dots, Painting, bgra},
     scale,
     stats::Density2d,
     zoom::PlaneZoom,
@@ -30,6 +35,9 @@ const MARGIN: Margin = Margin {
     left: 48.0,
 };
 
+/// How far from the pointer a dot may lie and be the hovered one.
+const HOVER_REACH: f64 = 40.0;
+
 struct BenchmarkDotsExample {
     /// `None` until the points are made.
     data: Option<Data>,
@@ -37,15 +45,15 @@ struct BenchmarkDotsExample {
     _making: Task<()>,
     zoom: PlaneZoom,
     refining: Refining<Built>,
-    /// The images of the dots, each with the points it shows.
-    shown: Rc<RefCell<Shown<InView>>>,
+    /// The images of the dots.
+    shown: Rc<RefCell<Shown>>,
 }
 
 /// What an image is made from. A clone shares the points.
 #[derive(Clone)]
 struct Data {
     points: Arc<[(f64, f64)]>,
-    /// The points by place, so that an image takes only the ones in view.
+    /// The points by place, so that hover takes only the ones near the pointer.
     grid: Arc<PointGrid>,
     /// The least and greatest x, then y, found once because the points are many.
     extent: ((f64, f64), (f64, f64)),
@@ -56,30 +64,28 @@ struct Data {
 #[derive(Clone)]
 enum Look {
     /// One color. Dots that overlap darken.
-    Plain([u8; 4]),
-    /// A color per point, by the density around it. Later dots cover earlier ones.
-    Heat(Arc<[[u8; 4]]>),
+    Plain {
+        color: [u8; 4],
+        dots: Arc<Dots<()>>,
+        /// The counts of the last image, kept for their memory. Fresh memory for a
+        /// window of counts costs more than painting the dots into it.
+        counts: Arc<Mutex<Coverage>>,
+    },
+    /// A color per point, by the density around it. A dot covers the ones below it in the plot.
+    Heat(Arc<Dots<[u8; 4]>>),
 }
 
-/// The view an image was made for, the points in it, and the image's pixels. It is made on any thread.
-type Built = (View, InView, Painting);
-
-/// The points an image shows.
-struct InView {
-    /// Which points they are, ascending.
-    indices: Vec<usize>,
-    /// Where each lies in the plot.
-    dots: Vec<Point>,
-}
+/// The view an image was made for and the image's pixels. It is made on any thread.
+type Built = (View, Painting);
 
 /// Opens the page with two loose clusters.
 pub fn open(cx: &mut App) -> AnyView {
-    opened(|| Data::of(&clustered_points(1_000_000), plain(0.15)), cx)
+    opened(|| Data::plain(&clustered_points(1_000_000), 0.15), cx)
 }
 
 /// Opens the page with 5,000,000 points of the Rössler attractor, the example of jupyter-scatter.
 pub fn open_roessler(cx: &mut App) -> AnyView {
-    opened(|| Data::of(&roessler_attractor(5_000_000), plain(0.02)), cx)
+    opened(|| Data::plain(&roessler_attractor(5_000_000), 0.02), cx)
 }
 
 /// Opens the page as a heat scatter: each dot takes the color of the density around it.
@@ -107,15 +113,11 @@ pub fn open_heat(cx: &mut App) -> AnyView {
                     1.0 - (density - least) / (greatest - least),
                 ))
             };
-            Data::of(&points, Look::Heat(densities.iter().map(color).collect()))
+            let dots = points.iter().copied().zip(densities.iter().map(color));
+            Data::of(&points, Look::Heat(Arc::new(Dots::new(dots))))
         },
         cx,
     )
-}
-
-/// Returns the look of dots in the theme's first color, each this opaque.
-fn plain(opacity: f32) -> Look {
-    Look::Plain(bgra(Theme::default().palette[0].opacity(opacity)))
 }
 
 /// Opens a page that shows what `make` returns, once it has run off the main thread.
@@ -138,6 +140,18 @@ fn opened(make: fn() -> Data, cx: &mut App) -> AnyView {
 }
 
 impl Data {
+    /// Returns dots in the theme's first color, each this opaque.
+    fn plain(points: &[(f64, f64)], opacity: f32) -> Self {
+        let color = bgra(Theme::default().palette[0].opacity(opacity));
+        let dots = Dots::new(points.iter().map(|point| (*point, ())));
+        let look = Look::Plain {
+            color,
+            dots: Arc::new(dots),
+            counts: Arc::default(),
+        };
+        Self::of(points, look)
+    }
+
     fn of(points: &[(f64, f64)], look: Look) -> Self {
         let widened = |extent: (f64, f64), value: f64| (extent.0.min(value), extent.1.max(value));
         let nothing = (f64::INFINITY, f64::NEG_INFINITY);
@@ -166,37 +180,51 @@ impl Data {
         )
     }
 
-    /// Returns the points that `view` shows and the pixels of their dots.
-    fn painted(&self, view: View) -> Built {
-        let (x, y) = self.scales(view.zoom, view.size);
-        // A dot whose center lies just past the image still reaches into it.
-        let reach = radius(view.zoom);
-        let shown = view.extent().inflate(reach, reach);
+    /// Returns the indices of the points whose dots may reach into `shown`, an area of a plot with these scales.
+    fn indices_near(&self, shown: Rect, x: &scale::Linear, y: &scale::Linear) -> Vec<usize> {
         let value = |across: f64, down: f64| Point::new(x.invert(across), y.invert(down));
         let area = Rect::from_points(value(shown.x0, shown.y0), value(shown.x1, shown.y1));
-        let indices = self.grid.indices_near(area);
-        let place = |index: &usize| {
-            let point = self.points[*index];
-            Point::new(x.at(point.0), y.at(point.1))
-        };
-        let dots: Vec<Point> = indices.iter().map(place).collect();
+        self.grid.indices_near(area)
+    }
+
+    /// Returns the pixels of the dots that `view` shows.
+    fn painted(&self, view: View) -> Built {
+        let (x, y) = self.scales(view.zoom, view.size);
         let (columns, rows) = view.pixels();
-        let centers = dots.iter().map(|dot| view.in_pixels(*dot));
-        let radius = radius(view.zoom) * view.pixels_per_unit();
+        // The part of the data that the image's pixels span.
+        let (shown, pixels) = (view.extent(), view.pixels_per_unit());
+        let far = (
+            shown.x0 + columns as f64 / pixels,
+            shown.y0 + rows as f64 / pixels,
+        );
+        let over = Rect::new(
+            x.invert(shown.x0),
+            y.invert(shown.y0),
+            x.invert(far.0),
+            y.invert(far.1),
+        );
+        let radius = radius(view.zoom) * pixels;
         let painting = match &self.look {
-            Look::Plain(color) => {
-                let mut coverage = Coverage::new(columns, rows);
-                coverage.add_discs(centers, radius);
-                coverage.painted(*color)
+            Look::Plain {
+                color,
+                dots,
+                counts,
+            } => {
+                // One build runs at a time, so the lock is free.
+                let mut counts = counts
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                counts.reset(columns, rows);
+                counts.add_dots(dots, over, radius);
+                counts.painted(*color)
             }
-            Look::Heat(colors) => {
+            Look::Heat(dots) => {
                 let mut painting = Painting::new(columns, rows);
-                let colors = indices.iter().map(|index| colors[*index]);
-                painting.add_discs(centers.zip(colors), radius);
+                painting.add_dots(dots, over, radius);
                 painting.finished()
             }
         };
-        (view, InView { indices, dots }, painting)
+        (view, painting)
     }
 }
 
@@ -253,24 +281,28 @@ impl Render for BenchmarkDotsExample {
             // The first frame has nothing to stretch, so it waits for its image.
             let mut shown = shown.borrow_mut();
             let first = || shown.is_empty().then(|| data.painted(view));
-            if let Some((made, points, painting)) = built.take().or_else(first) {
-                shown.take(made, plot.rasterized(painting), points);
+            if let Some((made, painting)) = built.take().or_else(first) {
+                shown.take(made, plot.rasterized(painting));
             }
             shown.draw(&mut plot, zoom);
-            let Some(points) = shown.image_of(&view).map(|image| &image.kept) else {
+            let Some(pointer) = plot.pointer() else {
                 return;
             };
-            let hovered = plot
-                .pointer()
-                .and_then(|pointer| nearest_point(&points.dots, pointer, 40.0))
-                .filter(|&nearest| {
-                    let dot = points.dots[nearest];
-                    (0.0..=size.0).contains(&dot.x) && (0.0..=size.1).contains(&dot.y)
-                });
+            let near = Rect::from_center_size(pointer, (2.0 * HOVER_REACH, 2.0 * HOVER_REACH));
+            let indices = data.indices_near(near, &x, &y);
+            let place = |index: &usize| {
+                let point = data.points[*index];
+                Point::new(x.at(point.0), y.at(point.1))
+            };
+            let dots: Vec<Point> = indices.iter().map(place).collect();
+            let hovered = nearest_point(&dots, pointer, HOVER_REACH).filter(|&nearest| {
+                let dot = dots[nearest];
+                (0.0..=size.0).contains(&dot.x) && (0.0..=size.1).contains(&dot.y)
+            });
             if let Some(nearest) = hovered {
-                let dot = points.dots[nearest];
+                let dot = dots[nearest];
                 plot.fill(Circle::new(dot, radius(zoom).max(2.0) * 2.0), orange);
-                let (x, y) = data.points[points.indices[nearest]];
+                let (x, y) = data.points[indices[nearest]];
                 plot.tooltip(dot, format!("x {x:.2}  y {y:.2}"));
             }
         })
