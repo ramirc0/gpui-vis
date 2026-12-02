@@ -3,6 +3,7 @@
 use kurbo::{Circle, Point, Size};
 
 use super::Hierarchy;
+use crate::lcg::Lcg;
 
 mod enclose;
 mod siblings;
@@ -100,7 +101,7 @@ impl Pack {
     /// ```
     pub fn circles<T>(&self, hierarchy: &Hierarchy<T>) -> Vec<Circle> {
         let entries = &hierarchy.entries;
-        let mut random = Lcg::new();
+        let mut random = Lcg::new(1);
         // A circle is placed about its parent's center until the last step.
         let mut circles: Vec<Circle> = entries
             .iter()
@@ -145,33 +146,5 @@ impl Pack {
             }
         }
         circles
-    }
-}
-
-/// d3's linear congruential generator, which makes a packing repeatable.
-struct Lcg(u64);
-
-impl Lcg {
-    const MULTIPLIER: u64 = 1_664_525;
-    const INCREMENT: u64 = 1_013_904_223;
-    const MODULUS: u64 = 1 << 32;
-
-    fn new() -> Self {
-        Self(1)
-    }
-
-    /// Returns the next number in `0.0..1.0`.
-    fn next(&mut self) -> f64 {
-        self.0 = (Self::MULTIPLIER * self.0 + Self::INCREMENT) % Self::MODULUS;
-        self.0 as f64 / Self::MODULUS as f64
-    }
-
-    fn shuffle<T>(&mut self, items: &mut [T]) {
-        let mut left = items.len();
-        while left > 0 {
-            let pick = (self.next() * left as f64) as usize;
-            left -= 1;
-            items.swap(left, pick);
-        }
     }
 }

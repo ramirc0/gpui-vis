@@ -2,8 +2,8 @@
 
 use kurbo::{Circle, Point};
 
-use super::Lcg;
 use super::enclose::enclose_shuffled;
+use crate::lcg::Lcg;
 
 /// Packs circles of the given radii around the origin so that they touch
 /// without overlap. The circles come back in the order of the radii.
@@ -28,7 +28,7 @@ use super::enclose::enclose_shuffled;
 pub fn pack_siblings(radii: impl IntoIterator<Item = f64>) -> Vec<Circle> {
     let circle = |radius| Circle::new(Point::ZERO, radius);
     let mut circles: Vec<Circle> = radii.into_iter().map(circle).collect();
-    pack(&mut circles, &mut Lcg::new());
+    pack(&mut circles, &mut Lcg::new(1));
     circles
 }
 

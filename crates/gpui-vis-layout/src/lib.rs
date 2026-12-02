@@ -3,10 +3,12 @@
 pub mod bin;
 pub mod brush;
 pub mod chord;
+pub mod cloud;
 pub mod delaunay;
 pub mod format;
 pub mod hierarchy;
 mod javascript;
+mod lcg;
 pub mod sankey;
 pub mod scale;
 pub mod search;

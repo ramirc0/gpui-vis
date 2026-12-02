@@ -18,6 +18,7 @@ mod array_ticks;
 mod array_variance;
 mod chord_chord;
 mod chord_ribbon;
+mod cloud_regression;
 mod delaunay_delaunay;
 mod delaunay_voronoi;
 mod format_format;

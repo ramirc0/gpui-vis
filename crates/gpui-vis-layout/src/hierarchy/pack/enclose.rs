@@ -2,7 +2,7 @@
 
 use kurbo::{Circle, Point};
 
-use super::Lcg;
+use crate::lcg::Lcg;
 
 /// Returns the smallest circle that holds every one of `circles`, or `None`
 /// for an empty slice. Circles that are not finite are left out.
@@ -25,7 +25,7 @@ use super::Lcg;
 pub fn enclose(circles: &[Circle]) -> Option<Circle> {
     let is_finite = |circle: &&Circle| circle.center.is_finite() && circle.radius.is_finite();
     let circles: Vec<Circle> = circles.iter().filter(is_finite).copied().collect();
-    enclose_shuffled(circles, &mut Lcg::new())
+    enclose_shuffled(circles, &mut Lcg::new(1))
 }
 
 pub(super) fn enclose_shuffled(mut circles: Vec<Circle>, random: &mut Lcg) -> Option<Circle> {
