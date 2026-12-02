@@ -28,6 +28,16 @@ pub struct Drag {
     pub ended: bool,
 }
 
+/// One step of a wheel or a pinch.
+pub(crate) struct Wheel {
+    /// The pointer's position in the listening frame.
+    pub(crate) at: Point,
+    /// How much to enlarge by. Above one zooms in.
+    pub(crate) factor: f64,
+    /// How far a sideways scroll moves the content to the right, in pixels.
+    pub(crate) pan: f64,
+}
+
 /// A frame's interest in one kind of event.
 pub(crate) struct Listener<E> {
     /// The listening frame, in the chart's coordinates.
@@ -54,4 +64,5 @@ impl<E> Clone for Listener<E> {
 pub(crate) struct Listeners {
     pub(crate) clicks: Vec<Listener<Point>>,
     pub(crate) drags: Vec<Listener<Drag>>,
+    pub(crate) wheels: Vec<Listener<Wheel>>,
 }

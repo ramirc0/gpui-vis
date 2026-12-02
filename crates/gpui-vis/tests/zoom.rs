@@ -1,0 +1,171 @@
+//! Zooming a chart inside a view with the wheel, a pinch and a drag.
+
+use std::{cell::RefCell, rc::Rc};
+
+use gpui::{
+    Context, IntoElement, Modifiers, MouseButton, ParentElement, PinchEvent, Render, ScrollDelta,
+    ScrollEvent, Styled, TestAppContext, VisualTestContext, Window, div, point, px,
+};
+use gpui_vis::{Margin, chart, scale, zoom::Transform};
+
+/// What the chart's listeners were told.
+#[derive(Default)]
+struct Seen {
+    x_domains: Vec<(f64, f64)>,
+    y_domains: Vec<(f64, f64)>,
+    transforms: Vec<Transform>,
+}
+
+struct Host {
+    seen: Rc<RefCell<Seen>>,
+}
+
+/// The plot area is 360 by 270, with its top left at (130, 60) in the window.
+const MARGIN: Margin = Margin {
+    top: 10.0,
+    right: 10.0,
+    bottom: 20.0,
+    left: 30.0,
+};
+
+impl Render for Host {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let seen = self.seen.clone();
+        let chart = chart(move |frame| {
+            let mut plot = frame.inset(MARGIN);
+            let x = scale::Linear::new([0.0, 100.0], plot.x_range());
+            let y = scale::Linear::new([0.0, 90.0], plot.y_range());
+            let (across, up, both) = (seen.clone(), seen.clone(), seen);
+            plot.on_zoom_x(&x, move |domain, _, _| {
+                across.borrow_mut().x_domains.push(*domain);
+            });
+            plot.on_zoom_y(&y, move |domain, _, _| {
+                up.borrow_mut().y_domains.push(*domain)
+            });
+            let shifted = Transform {
+                scale: 1.0,
+                x: 10.0,
+                y: 20.0,
+            };
+            plot.on_zoom(shifted, move |next, _, _| {
+                both.borrow_mut().transforms.push(*next);
+            });
+        });
+        div()
+            .pt(px(50.))
+            .pl(px(100.))
+            .child(chart.w(px(400.)).h(px(300.)))
+    }
+}
+
+fn host(cx: &mut TestAppContext) -> (Rc<RefCell<Seen>>, &mut VisualTestContext) {
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let (_, cx) = cx.add_window_view({
+        let seen = seen.clone();
+        move |_, _| Host { seen }
+    });
+    (seen, cx)
+}
+
+fn scroll(cx: &mut VisualTestContext, at: (f32, f32), delta: ScrollDelta) {
+    cx.simulate_event(ScrollEvent {
+        position: point(px(at.0), px(at.1)),
+        delta,
+        ..Default::default()
+    });
+}
+
+/// The middle of the plot area, in the window.
+const MIDDLE: (f32, f32) = (310.0, 195.0);
+
+#[gpui::test]
+fn scrolling_up_zooms_in_about_the_pointer(cx: &mut TestAppContext) {
+    let (seen, cx) = host(cx);
+    scroll(cx, MIDDLE, ScrollDelta::Pixels(point(px(0.), px(500.))));
+    assert_eq!(seen.borrow().x_domains, [(25.0, 75.0)]);
+    assert_eq!(seen.borrow().y_domains, [(22.5, 67.5)]);
+
+    scroll(
+        cx,
+        (130.0, 60.0),
+        ScrollDelta::Pixels(point(px(0.), px(500.))),
+    );
+    assert_eq!(seen.borrow().x_domains.last(), Some(&(0.0, 50.0)));
+    assert_eq!(seen.borrow().y_domains.last(), Some(&(45.0, 90.0)));
+}
+
+#[gpui::test]
+fn scrolling_down_zooms_out(cx: &mut TestAppContext) {
+    let (seen, cx) = host(cx);
+    scroll(cx, MIDDLE, ScrollDelta::Pixels(point(px(0.), px(-500.))));
+    assert_eq!(seen.borrow().x_domains, [(-50.0, 150.0)]);
+}
+
+#[gpui::test]
+fn a_wheel_line_counts_as_twenty_pixels(cx: &mut TestAppContext) {
+    let (seen, cx) = host(cx);
+    scroll(cx, MIDDLE, ScrollDelta::Lines(point(0., 25.)));
+    assert_eq!(seen.borrow().x_domains, [(25.0, 75.0)]);
+}
+
+#[gpui::test]
+fn scrolling_sideways_pans_the_x_domain_only(cx: &mut TestAppContext) {
+    let (seen, cx) = host(cx);
+    scroll(cx, MIDDLE, ScrollDelta::Pixels(point(px(36.), px(0.))));
+    assert_eq!(seen.borrow().x_domains, [(-10.0, 90.0)]);
+    assert_eq!(seen.borrow().y_domains, [(0.0, 90.0)]);
+}
+
+#[gpui::test]
+fn a_pinch_zooms_by_its_delta(cx: &mut TestAppContext) {
+    let (seen, cx) = host(cx);
+    cx.simulate_event(PinchEvent {
+        position: point(px(MIDDLE.0), px(MIDDLE.1)),
+        delta: 1.0,
+        ..Default::default()
+    });
+    assert_eq!(seen.borrow().x_domains, [(25.0, 75.0)]);
+}
+
+#[gpui::test]
+fn scrolling_over_the_margin_is_ignored(cx: &mut TestAppContext) {
+    let (seen, cx) = host(cx);
+    scroll(
+        cx,
+        (110.0, 195.0),
+        ScrollDelta::Pixels(point(px(0.), px(500.))),
+    );
+    scroll(
+        cx,
+        (50.0, 20.0),
+        ScrollDelta::Pixels(point(px(0.), px(500.))),
+    );
+    assert!(seen.borrow().x_domains.is_empty());
+    assert!(seen.borrow().transforms.is_empty());
+}
+
+#[gpui::test]
+fn a_transform_zooms_about_the_pointer_and_pans_with_a_drag(cx: &mut TestAppContext) {
+    let (seen, cx) = host(cx);
+    scroll(
+        cx,
+        (230.0, 100.0),
+        ScrollDelta::Pixels(point(px(0.), px(500.))),
+    );
+    let zoomed = Transform {
+        scale: 2.0,
+        x: -80.0,
+        y: 0.0,
+    };
+    assert_eq!(seen.borrow().transforms, [zoomed]);
+
+    let left = MouseButton::Left;
+    cx.simulate_mouse_down(point(px(200.), px(100.)), left, Modifiers::default());
+    cx.simulate_mouse_move(point(px(215.), px(95.)), left, Modifiers::default());
+    cx.simulate_mouse_up(point(px(220.), px(90.)), left, Modifiers::default());
+    let panned = |x, y| Transform { scale: 1.0, x, y };
+    assert_eq!(
+        seen.borrow().transforms[1..],
+        [panned(25.0, 15.0), panned(30.0, 10.0)]
+    );
+}

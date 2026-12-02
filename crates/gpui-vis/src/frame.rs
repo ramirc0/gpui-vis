@@ -13,7 +13,7 @@ use kurbo::{
 
 use crate::{
     Drag, Stroke, Theme,
-    gesture::{Listener, Listeners},
+    gesture::{Listener, Listeners, Wheel},
     path_cache::{Outline, PathCache},
 };
 
@@ -328,6 +328,12 @@ impl<'a> Frame<'a> {
     pub fn on_drag(&mut self, listener: impl Fn(&Drag, &mut Window, &mut App) + 'static) {
         let listener = self.listener(listener);
         self.recording.listeners.drags.push(listener);
+    }
+
+    /// Calls `listener` for each wheel or pinch step over this frame.
+    pub(crate) fn on_wheel(&mut self, listener: impl Fn(&Wheel, &mut Window, &mut App) + 'static) {
+        let listener = self.listener(listener);
+        self.recording.listeners.wheels.push(listener);
     }
 
     fn listener<E>(&self, handler: impl Fn(&E, &mut Window, &mut App) + 'static) -> Listener<E> {

@@ -30,6 +30,7 @@ mod legend;
 mod path_cache;
 mod stroke;
 mod theme;
+pub mod zoom;
 
 pub use chart::{Chart, chart};
 pub use frame::{Draw, Frame, Margin};

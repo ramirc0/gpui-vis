@@ -9,21 +9,26 @@ use std::{
 use gpui::{
     Anchor, AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, Hitbox,
     HitboxBehavior, InspectorElementId, IntoElement as _, LayoutId, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Refineable as _,
-    Style, StyleRefinement, Styled, Window, anchored, deferred, div, point, px, relative, size,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, PinchEvent, Pixels,
+    Refineable as _, ScrollEvent, Style, StyleRefinement, Styled, Window, anchored, deferred, div,
+    point, px, relative, size,
 };
 use kurbo::{Point, Size};
 
 use crate::{
     Drag, Frame, Theme,
     frame::{Outlines, Recording, Tooltip},
-    gesture::{Listener, Listeners},
+    gesture::{Listener, Listeners, Wheel},
 };
 
 /// The distance between a tooltip and its point, along each axis.
 const TOOLTIP_GAP: f32 = 8.0;
 /// How far the pointer may travel between press and release for the pair to count as a click.
 const CLICK_TRAVEL: f64 = 4.0;
+/// The zoom per pixel of scrolling, as a power of two. It is d3-zoom's default.
+const WHEEL_ZOOM: f64 = 0.002;
+/// The pixels that one line of an imprecise wheel stands for.
+const WHEEL_LINE: f32 = 20.0;
 /// The least distance between a tooltip and the window's edge.
 const TOOLTIP_WINDOW_MARGIN: f32 = 4.0;
 
@@ -225,7 +230,15 @@ impl Element for Chart {
             recording.reads_pointer(),
             window,
         );
-        track_presses(pointer, &prepainted.hitbox, recording.listeners(), window);
+        let Listeners {
+            clicks,
+            drags,
+            wheels,
+        } = recording.listeners();
+        track_presses(pointer, &prepainted.hitbox, clicks, drags, window);
+        if !wheels.is_empty() {
+            track_wheel(&prepainted.hitbox, wheels.into(), window);
+        }
     }
 }
 
@@ -306,8 +319,13 @@ fn track_hover(pointer: &Pointer, hitbox: &Hitbox, reads_pointer: bool, window: 
 ///
 /// The drag listeners under a press are kept with it. They take the whole
 /// drag, though each frame registers new ones.
-fn track_presses(pointer: &Pointer, hitbox: &Hitbox, listeners: Listeners, window: &mut Window) {
-    let Listeners { clicks, drags } = listeners;
+fn track_presses(
+    pointer: &Pointer,
+    hitbox: &Hitbox,
+    clicks: Vec<Listener<Point>>,
+    drags: Vec<Listener<Drag>>,
+    window: &mut Window,
+) {
     if clicks.is_empty() && drags.is_empty() && pointer.press.borrow().is_none() {
         return;
     }
@@ -355,6 +373,48 @@ fn track_presses(pointer: &Pointer, hitbox: &Hitbox, listeners: Listeners, windo
             }
             for click in clicks.iter().filter(|click| click.area.contains(position)) {
                 (click.handler)(&(position - click.offset), window, cx);
+            }
+        }
+    });
+}
+
+/// Reports scrolling and pinching over the chart as zoom steps, and keeps them from a scrolling parent.
+fn track_wheel(hitbox: &Hitbox, wheels: Rc<[Listener<Wheel>]>, window: &mut Window) {
+    let report = |wheels: &[Listener<Wheel>],
+                  hitbox: &Hitbox,
+                  position: gpui::Point<Pixels>,
+                  factor: f64,
+                  pan: f64,
+                  window: &mut Window,
+                  cx: &mut App| {
+        let at = local(position, hitbox.bounds);
+        for wheel in wheels.iter().filter(|wheel| wheel.area.contains(at)) {
+            let step = Wheel {
+                at: at - wheel.offset,
+                factor,
+                pan,
+            };
+            (wheel.handler)(&step, window, cx);
+            cx.stop_propagation();
+        }
+    };
+    window.on_mouse_event({
+        let (hitbox, wheels) = (hitbox.clone(), wheels.clone());
+        move |event: &ScrollEvent, phase, window, cx| {
+            if phase.bubble() && hitbox.should_handle_scroll(window) {
+                let delta = event.delta.pixel_delta(px(WHEEL_LINE));
+                let factor = (f64::from(delta.y) * WHEEL_ZOOM).exp2();
+                let pan = f64::from(delta.x);
+                report(&wheels, &hitbox, event.position, factor, pan, window, cx);
+            }
+        }
+    });
+    window.on_mouse_event({
+        let hitbox = hitbox.clone();
+        move |event: &PinchEvent, phase, window, cx| {
+            let factor = 1.0 + f64::from(event.delta);
+            if phase.bubble() && hitbox.is_hovered(window) && factor > 0.0 {
+                report(&wheels, &hitbox, event.position, factor, 0.0, window, cx);
             }
         }
     });
