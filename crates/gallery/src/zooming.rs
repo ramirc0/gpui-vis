@@ -11,6 +11,7 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    sync::LazyLock,
     time::Instant,
 };
 
@@ -75,6 +76,7 @@ impl View {
     pub fn pixels_per_unit(&self) -> f64 {
         let sharpness = match (self.draft, self.marks) {
             (true, Marks::Scaling) => 0.5,
+            (true, Marks::Fixed) if coarse_dots() => 0.5,
             _ => 1.0,
         };
         self.scale_factor * sharpness
@@ -134,6 +136,17 @@ impl View {
         let moved = |x: f64, y: f64| now.apply(self.zoom.invert((x * grown.0, y * grown.1)));
         Rect::from_points(moved(extent.x0, extent.y0), moved(extent.x1, extent.y1))
     }
+}
+
+/// Returns whether the gallery was started with `GALLERY_COARSE_DOTS` set.
+///
+/// A draft of dots then has half the window's sharpness, as a draft of cells
+/// has, and a view that has stopped gets a full image. The switch is for one
+/// measurement: whether the size of a dot image is what makes frames late.
+fn coarse_dots() -> bool {
+    static COARSE: LazyLock<bool> =
+        LazyLock::new(|| std::env::var_os("GALLERY_COARSE_DOTS").is_some());
+    *COARSE
 }
 
 /// A plot's size and the window's pixels per unit, as the chart's closure last saw them.
