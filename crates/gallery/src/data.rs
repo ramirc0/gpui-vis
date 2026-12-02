@@ -528,51 +528,145 @@ pub const COMMUTES: [[f64; 5]; 5] = [
     [1.5, 6.5, 5.5, 1.0, 2.0],
 ];
 
-/// People who know each other.
-pub struct Acquaintances {
-    /// Each person's name and place, with both coordinates between 0 and 1.
-    pub people: Vec<(&'static str, (f64, f64))>,
-    /// Each pair of people who know each other, as indices into `people`.
+/// The side a member of the karate club took when it split.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Faction {
+    /// Stayed with the instructor, member 1.
+    Instructor,
+    /// Left with the club's officer, member 34.
+    Officer,
+}
+
+/// The members of a club and who among them spent time together.
+pub struct Club {
+    /// Each member's place, with both coordinates between 0 and 1, and the side they took.
+    pub members: Vec<((f64, f64), Faction)>,
+    /// Each pair of members who met outside the club, as indices into `members`.
     pub ties: Vec<(usize, usize)>,
 }
 
-/// Returns an invented group of acquaintances in three circles of friends.
-pub fn acquaintances() -> Acquaintances {
-    Acquaintances {
-        people: vec![
-            ("Ada", (0.18, 0.30)),
-            ("Ben", (0.08, 0.58)),
-            ("Cleo", (0.27, 0.66)),
-            ("Dev", (0.36, 0.40)),
-            ("Eli", (0.52, 0.18)),
-            ("Fay", (0.66, 0.34)),
-            ("Gus", (0.50, 0.56)),
-            ("Hana", (0.74, 0.12)),
-            ("Ivo", (0.84, 0.52)),
-            ("Jun", (0.68, 0.74)),
-            ("Kit", (0.92, 0.80)),
-            ("Lena", (0.42, 0.88)),
-        ],
-        ties: vec![
-            (0, 1),
-            (0, 2),
-            (0, 3),
-            (1, 2),
-            (2, 3),
-            (3, 4),
-            (3, 6),
-            (4, 5),
-            (4, 7),
-            (5, 6),
-            (5, 7),
-            (5, 8),
-            (6, 9),
-            (6, 11),
-            (8, 9),
-            (8, 10),
-            (9, 10),
-            (9, 11),
-            (2, 11),
-        ],
-    }
+/// Returns Zachary's karate club: 34 members, their 78 ties, and the side each took in the split.
+///
+/// From Wayne Zachary, "An Information Flow Model for Conflict and Fission
+/// in Small Groups" (1977), as networkx's `karate_club_graph` gives it. The
+/// places are networkx's Kamada-Kawai layout of the ties, scaled to span 0
+/// to 1.
+pub fn karate_club() -> Club {
+    let members = vec![
+        ((0.480, 0.563), Faction::Instructor),
+        ((0.265, 0.551), Faction::Instructor),
+        ((0.533, 0.224), Faction::Instructor),
+        ((0.694, 0.473), Faction::Instructor),
+        ((0.736, 0.723), Faction::Instructor),
+        ((0.687, 0.780), Faction::Instructor),
+        ((0.582, 0.815), Faction::Instructor),
+        ((0.664, 0.577), Faction::Instructor),
+        ((0.344, 0.518), Faction::Instructor),
+        ((0.459, 0.229), Faction::Officer),
+        ((0.511, 0.710), Faction::Instructor),
+        ((0.261, 0.797), Faction::Instructor),
+        ((0.533, 0.599), Faction::Instructor),
+        ((0.610, 0.368), Faction::Instructor),
+        ((0.109, 0.369), Faction::Officer),
+        ((0.000, 0.149), Faction::Officer),
+        ((0.729, 1.000), Faction::Instructor),
+        ((0.299, 0.611), Faction::Instructor),
+        ((0.228, 0.240), Faction::Officer),
+        ((0.360, 0.422), Faction::Instructor),
+        ((0.260, 0.348), Faction::Officer),
+        ((0.348, 0.686), Faction::Instructor),
+        ((0.215, 0.112), Faction::Officer),
+        ((0.514, 0.000), Faction::Officer),
+        ((0.839, 0.355), Faction::Officer),
+        ((1.000, 0.273), Faction::Officer),
+        ((0.107, 0.300), Faction::Officer),
+        ((0.676, 0.144), Faction::Officer),
+        ((0.511, 0.330), Faction::Officer),
+        ((0.354, 0.162), Faction::Officer),
+        ((0.109, 0.484), Faction::Officer),
+        ((0.630, 0.444), Faction::Officer),
+        ((0.305, 0.233), Faction::Officer),
+        ((0.334, 0.345), Faction::Officer),
+    ];
+    let ties = vec![
+        (0, 1),
+        (0, 2),
+        (0, 3),
+        (0, 4),
+        (0, 5),
+        (0, 6),
+        (0, 7),
+        (0, 8),
+        (0, 10),
+        (0, 11),
+        (0, 12),
+        (0, 13),
+        (0, 17),
+        (0, 19),
+        (0, 21),
+        (0, 31),
+        (1, 2),
+        (1, 3),
+        (1, 7),
+        (1, 13),
+        (1, 17),
+        (1, 19),
+        (1, 21),
+        (1, 30),
+        (2, 3),
+        (2, 7),
+        (2, 8),
+        (2, 9),
+        (2, 13),
+        (2, 27),
+        (2, 28),
+        (2, 32),
+        (3, 7),
+        (3, 12),
+        (3, 13),
+        (4, 6),
+        (4, 10),
+        (5, 6),
+        (5, 10),
+        (5, 16),
+        (6, 16),
+        (8, 30),
+        (8, 32),
+        (8, 33),
+        (9, 33),
+        (13, 33),
+        (14, 32),
+        (14, 33),
+        (15, 32),
+        (15, 33),
+        (18, 32),
+        (18, 33),
+        (19, 33),
+        (20, 32),
+        (20, 33),
+        (22, 32),
+        (22, 33),
+        (23, 25),
+        (23, 27),
+        (23, 29),
+        (23, 32),
+        (23, 33),
+        (24, 25),
+        (24, 27),
+        (24, 31),
+        (25, 31),
+        (26, 29),
+        (26, 33),
+        (27, 33),
+        (28, 31),
+        (28, 33),
+        (29, 32),
+        (29, 33),
+        (30, 32),
+        (30, 33),
+        (31, 32),
+        (31, 33),
+        (32, 33),
+    ];
+    Club { members, ties }
 }
