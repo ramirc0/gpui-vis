@@ -2,6 +2,7 @@ software_vulkan := "/usr/share/vulkan/icd.d/lvp_icd.json"
 # GPUI's SVG renderer loads every font this file names the first time it draws text.
 # The gallery's file names one font, which keeps tests and screenshots fast and repeatable.
 gallery_fonts := justfile_directory() / "crates/gallery/assets/fonts/fonts.conf"
+goldens := justfile_directory() / "crates/gallery/goldens"
 
 default: check
 
@@ -26,7 +27,7 @@ gallery:
     cargo run -p gallery
 
 # Render every gallery example to a PNG without a display.
-shots directory="shots" profile="dev":
+shots directory="shots" profile="dev" *flags="":
     #!/usr/bin/env bash
     set -euo pipefail
     if [ -f "{{software_vulkan}}" ]; then
@@ -35,7 +36,15 @@ shots directory="shots" profile="dev":
         export LIBGL_ALWAYS_SOFTWARE=1
     fi
     export FONTCONFIG_FILE="{{gallery_fonts}}"
-    cargo run --profile "{{profile}}" -p gallery --no-default-features --features screenshot --bin shots -- "{{directory}}"
+    cargo run --profile "{{profile}}" -p gallery --no-default-features --features screenshot --bin shots -- {{flags}} "{{directory}}"
 
 # Time each hover page's redraw in an optimized build.
 bench: (shots "shots" "release")
+
+# Render the gallery and compare each page with its tracked golden image.
+goldens: (shots "shots" "dev" "--compare" goldens)
+
+# Make the gallery's current look the golden one. Review the images first.
+accept:
+    rm -f "{{goldens}}"/*.png
+    just shots "{{goldens}}"

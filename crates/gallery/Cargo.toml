@@ -10,12 +10,13 @@ authors.workspace = true
 [features]
 default = ["window"]
 window = ["gpui_platform/x11", "gpui_platform/wayland"]
-screenshot = ["gpui/test-support", "gpui_platform/test-support", "dep:gpui_wgpu"]
+screenshot = ["gpui/test-support", "gpui_platform/test-support", "dep:gpui_wgpu", "dep:image"]
 
 [dependencies]
 gpui.workspace = true
 gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
 gpui-vis.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 log = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
