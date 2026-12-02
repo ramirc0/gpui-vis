@@ -1,0 +1,207 @@
+//! The zoom transform: a scale about the origin, then a shift.
+
+use kurbo::Point;
+
+use crate::scale::Continuous;
+
+/// A zoom and a pan: `scale` enlarges about the origin, then `x` and `y` shift.
+///
+/// A view keeps one of these and applies it to what it draws. It is d3-zoom's
+/// transform, where `scale` is `k`.
+///
+/// # Examples
+///
+/// ```
+/// use gpui_vis_layout::{kurbo::Point, zoom::Transform};
+///
+/// let zoom = Transform { scale: 2.0, x: 10.0, y: 0.0 };
+/// assert_eq!(zoom.apply((5.0, 5.0)), Point::new(20.0, 10.0));
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transform {
+    /// The enlargement. One leaves sizes alone.
+    pub scale: f64,
+    /// The shift to the right, in pixels, after scaling.
+    pub x: f64,
+    /// The shift downward, in pixels, after scaling.
+    pub y: f64,
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl Transform {
+    /// The transform that changes nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::{kurbo::Point, zoom::Transform};
+    ///
+    /// assert_eq!(Transform::IDENTITY.apply((3.0, 4.0)), Point::new(3.0, 4.0));
+    /// ```
+    pub const IDENTITY: Self = Self {
+        scale: 1.0,
+        x: 0.0,
+        y: 0.0,
+    };
+
+    /// Returns this transform with its scale multiplied by `factor`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::zoom::Transform;
+    ///
+    /// assert_eq!(Transform::IDENTITY.scaled(2.5).scaled(2.0).scale, 5.0);
+    /// ```
+    #[must_use]
+    pub fn scaled(self, factor: f64) -> Self {
+        Self {
+            scale: self.scale * factor,
+            ..self
+        }
+    }
+
+    /// Returns this transform with its content moved by `(x, y)`, measured before scaling.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::zoom::Transform;
+    ///
+    /// let moved = Transform::IDENTITY.scaled(2.0).translated(-4.0, 4.0);
+    /// assert_eq!((moved.x, moved.y), (-8.0, 8.0));
+    /// ```
+    #[must_use]
+    pub fn translated(self, x: f64, y: f64) -> Self {
+        Self {
+            x: self.x + self.scale * x,
+            y: self.y + self.scale * y,
+            ..self
+        }
+    }
+
+    /// Returns this transform enlarged by `factor`, with the content under `point` held still.
+    ///
+    /// `point` is a position on screen, such as the pointer's.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::{kurbo::Point, zoom::Transform};
+    ///
+    /// let pointer = Point::new(100.0, 50.0);
+    /// let before = Transform { scale: 1.5, x: 20.0, y: 0.0 };
+    /// let after = before.scaled_about(pointer, 2.0);
+    /// assert_eq!(after.scale, 3.0);
+    /// assert_eq!(after.invert(pointer), before.invert(pointer));
+    /// ```
+    #[must_use]
+    pub fn scaled_about(self, point: impl Into<Point>, factor: f64) -> Self {
+        let held = self.invert(point);
+        self.translated(held.x, held.y)
+            .scaled(factor)
+            .translated(-held.x, -held.y)
+    }
+
+    /// Returns where the transform puts `point`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::{kurbo::Point, zoom::Transform};
+    ///
+    /// let zoom = Transform::IDENTITY.translated(2.0, 3.0).scaled(2.0);
+    /// assert_eq!(zoom.apply((4.0, 5.0)), Point::new(10.0, 13.0));
+    /// ```
+    pub fn apply(self, point: impl Into<Point>) -> Point {
+        let point = point.into();
+        Point::new(point.x * self.scale + self.x, point.y * self.scale + self.y)
+    }
+
+    /// Returns the point that the transform puts at `point`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::{kurbo::Point, zoom::Transform};
+    ///
+    /// let zoom = Transform::IDENTITY.translated(2.0, 3.0).scaled(2.0);
+    /// assert_eq!(zoom.invert((4.0, 5.0)), Point::new(1.0, 1.0));
+    /// ```
+    pub fn invert(self, point: impl Into<Point>) -> Point {
+        let point = point.into();
+        Point::new(
+            (point.x - self.x) / self.scale,
+            (point.y - self.y) / self.scale,
+        )
+    }
+
+    /// Returns the domain that a horizontal `scale` shows under this transform.
+    ///
+    /// Build the zoomed scale from the two values and the same range. A
+    /// clamped scale cannot be zoomed out, because it inverts no position
+    /// outside its range.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::{scale::Linear, zoom::Transform};
+    ///
+    /// let x = Linear::new([0.0, 100.0], (0.0, 400.0));
+    /// let zoom = Transform::IDENTITY.scaled_about((200.0, 0.0), 2.0);
+    /// assert_eq!(zoom.rescale_x(&x), (25.0, 75.0));
+    /// ```
+    pub fn rescale_x<S: Continuous>(self, scale: &S) -> (S::Value, S::Value) {
+        let (start, end) = scale.range();
+        let shown = |position| scale.invert(self.invert((position, 0.0)).x);
+        (shown(start), shown(end))
+    }
+
+    /// Returns the domain that a vertical `scale` shows under this transform.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::{scale::Linear, zoom::Transform};
+    ///
+    /// let y = Linear::new([0.0, 100.0], (400.0, 0.0));
+    /// let zoom = Transform { scale: 1.0, x: 0.0, y: 100.0 };
+    /// assert_eq!(zoom.rescale_y(&y), (25.0, 125.0));
+    /// ```
+    pub fn rescale_y<S: Continuous>(self, scale: &S) -> (S::Value, S::Value) {
+        let (start, end) = scale.range();
+        let shown = |position| scale.invert(self.invert((0.0, position)).y);
+        (shown(start), shown(end))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scale::Linear;
+
+    #[test]
+    fn scaling_about_a_point_composes_as_visx_does() {
+        let before = Transform {
+            scale: 2.0,
+            x: 30.0,
+            y: -10.0,
+        };
+        let after = before.scaled_about((50.0, 40.0), 1.1);
+        assert!((after.scale - 2.2).abs() < 1e-12);
+        assert!((after.x - 28.0).abs() < 1e-12);
+        assert!((after.y - -15.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn rescaling_a_reversed_range_keeps_the_domain_order() {
+        let y = Linear::new([0.0, 10.0], (100.0, 0.0));
+        let zoom = Transform::IDENTITY.scaled_about((0.0, 100.0), 2.0);
+        assert_eq!(zoom.rescale_y(&y), (0.0, 5.0));
+    }
+}

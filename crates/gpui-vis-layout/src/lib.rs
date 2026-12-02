@@ -5,6 +5,7 @@ mod javascript;
 pub mod scale;
 pub mod search;
 pub mod shape;
+pub mod zoom;
 
 pub use jiff;
 pub use kurbo;

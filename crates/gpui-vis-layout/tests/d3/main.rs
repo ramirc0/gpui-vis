@@ -44,3 +44,4 @@ mod shape_pie;
 mod shape_radial;
 mod shape_stack;
 mod shape_symbol;
+mod zoom_transform;
