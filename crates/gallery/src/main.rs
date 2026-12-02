@@ -4,8 +4,8 @@ use std::borrow::Cow;
 
 use gallery::{Example, FONT, FONT_FAMILY, examples};
 use gpui::{
-    AnyView, App, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
-    size,
+    AnyView, App, Bounds, Context, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
+    prelude::*, px, rgb, size,
 };
 
 struct Gallery {
@@ -78,6 +78,11 @@ fn main() {
         let bounds = Bounds::centered(None, size(px(1100.), px(700.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("gpui-vis gallery".into()),
+                ..Default::default()
+            }),
+            app_id: Some("gpui-vis-gallery".into()),
             ..Default::default()
         };
         cx.open_window(options, |_, cx| cx.new(Gallery::new))
