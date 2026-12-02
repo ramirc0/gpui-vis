@@ -2,8 +2,10 @@
 name = "gallery"
 description = "Example charts for gpui-vis"
 publish = false
+default-run = "gallery"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 

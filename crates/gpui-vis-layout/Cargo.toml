@@ -3,6 +3,7 @@ name = "gpui-vis-layout"
 description = "Scales, shape generators and layouts that turn data into geometry"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 readme = "../../README.md"
