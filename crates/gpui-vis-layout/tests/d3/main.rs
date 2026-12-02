@@ -24,6 +24,7 @@ mod hierarchy_pack;
 mod hierarchy_partition;
 mod hierarchy_tree;
 mod hierarchy_treemap;
+mod sankey_sankey;
 mod scale_band;
 mod scale_linear;
 mod scale_log;

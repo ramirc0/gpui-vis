@@ -5,6 +5,7 @@ pub mod delaunay;
 pub mod format;
 pub mod hierarchy;
 mod javascript;
+pub mod sankey;
 pub mod scale;
 pub mod search;
 pub mod shape;
