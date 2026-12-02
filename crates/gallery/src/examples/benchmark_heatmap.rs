@@ -15,7 +15,7 @@ use gpui_vis::{
 
 use crate::{
     data::rippled_surface,
-    zooming::{Refining, View, bare, carried},
+    zooming::{Refining, View, draw_carried},
 };
 
 const MARGIN: Margin = Margin {
@@ -74,9 +74,9 @@ fn scales(zoom: Transform, size: (f64, f64)) -> (scale::Linear, scale::Linear) {
 fn painted(cells: &Cells, view: View) -> Built {
     let (x, y) = scales(view.zoom, view.size);
     let side = SIDE as f64;
-    let over = Rect::new(x.at(0.0), y.at(side), x.at(side), y.at(0.0));
-    let over = over.scale_from_origin(view.scale_factor);
-    let (columns, rows) = (view.pixels(view.size.0), view.pixels(view.size.1));
+    let corner = |column: f64, row: f64| view.in_pixels((x.at(column), y.at(row)).into());
+    let over = Rect::from_points(corner(0.0, side), corner(side, 0.0));
+    let (columns, rows) = view.pixels();
     (view, cells.painted(columns, rows, over))
 }
 
@@ -84,11 +84,11 @@ impl Render for BenchmarkHeatmapExample {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (values, cells, zoom) = (self.values.clone(), self.cells.clone(), self.zoom);
         let shown = self.drawn.borrow().as_ref().map(|(view, _)| *view);
-        if let Some(view) = self.refining.view(zoom) {
+        if let Some(view) = self.refining.next(zoom, shown) {
             let cells = cells.clone();
             let build = move || painted(&cells, view);
             self.refining
-                .aim(view, shown, cx, |page| &mut page.refining, build);
+                .aim(view, cx, |page| &mut page.refining, build);
         }
         let (seen, built) = (self.refining.seen(), self.refining.built());
         let (drawn, whole) = (self.drawn.clone(), self.whole.clone());
@@ -105,46 +105,33 @@ impl Render for BenchmarkHeatmapExample {
                 zoom,
                 size,
                 scale_factor: plot.scale_factor(),
+                draft: false,
             };
             seen.set(Some((size, view.scale_factor)));
             let (x, y) = scales(zoom, size);
 
             // The first frame has nothing to stretch, so it waits for its image.
             let first = || drawn.borrow().is_none().then(|| painted(&cells, view));
-            if let Some((view, painting)) = built.take().or_else(first) {
+            if let Some((made, painting)) = built.take().or_else(first) {
                 let raster = plot.rasterized(painting);
-                if view.zoom == Transform::IDENTITY {
+                let unzoomed = View {
+                    zoom: Transform::IDENTITY,
+                    ..view
+                };
+                if made == unzoomed {
                     whole.replace(Some(raster.clone()));
                 }
-                drawn.replace(Some((view, raster)));
+                drawn.replace(Some((made, raster)));
             }
             let Some((made, raster)) = drawn.borrow().clone() else {
                 return;
             };
-            if made == view {
-                plot.draw(&raster);
-            } else {
-                let covered = carried(made.zoom, zoom, size);
-                if let Some(whole) = whole.borrow().as_ref() {
-                    let all = carried(Transform::IDENTITY, zoom, size);
-                    for strip in bare(size, covered) {
-                        let margin = Margin {
-                            top: strip.y0,
-                            right: size.0 - strip.x1,
-                            bottom: size.1 - strip.y1,
-                            left: strip.x0,
-                        };
-                        let mut part = plot.inset(margin);
-                        part.clipped()
-                            .draw(whole.stretched_over(all - strip.origin().to_vec2()));
-                    }
-                }
-                plot.clipped().draw(raster.stretched_over(covered));
-            }
+            draw_carried(&mut plot, &raster, &made, zoom, whole.borrow().as_ref());
             plot.draw(axis::bottom(&x).title("Column"));
             plot.draw(axis::left(&y).title("Row"));
 
-            let hovered = plot.pointer().filter(|_| made == view).and_then(|pointer| {
+            let current = made.shows_what(&view);
+            let hovered = plot.pointer().filter(|_| current).and_then(|pointer| {
                 let (column, row) = (x.invert(pointer.x).floor(), y.invert(pointer.y).floor());
                 let inside = (0.0..side).contains(&column) && (0.0..side).contains(&row);
                 inside.then_some((column, row))

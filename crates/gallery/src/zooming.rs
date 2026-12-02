@@ -3,8 +3,8 @@
 //! A page with a million marks draws them as one image. Making that image
 //! takes longer than a frame, so the page makes it off the main thread and
 //! draws what it has in the meantime: the last image, stretched to where its
-//! data now lies, over an image of all the data for the parts the last one
-//! does not reach.
+//! data now lies. While the view moves, the images are drafts, which are quick
+//! to make and reach past the plot. A view that has stopped gets a full image.
 
 use std::{
     cell::{Cell, RefCell},
@@ -12,9 +12,17 @@ use std::{
 };
 
 use gpui::{Context, Task};
-use gpui_vis::{Rect, zoom::Transform};
+use gpui_vis::{Frame, Margin, Point, Raster, Rect, zoom::Transform};
 
-/// What an image is made for: a zoom, a plot size, and the window's pixels per unit.
+/// How far a draft reaches past the plot on each side, as a share of the plot's size.
+const DRAFT_MARGIN: f64 = 0.2;
+/// The pixels of a draft per pixel of the window, along one axis.
+const DRAFT_SHARPNESS: f64 = 0.5;
+/// How far the image of all the data may be magnified before it misleads. Past this, a dense
+/// region reads as a slab of color where the true picture is separate marks.
+pub const MOST_MAGNIFIED: f64 = 3.0;
+
+/// What an image is made for: a zoom, a plot size, the window's pixels per unit, and a quality.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
     /// The zoom of the plot.
@@ -23,12 +31,53 @@ pub struct View {
     pub size: (f64, f64),
     /// See `Frame::scale_factor`.
     pub scale_factor: f64,
+    /// Whether the image is a draft: coarser than the window, and reaching past the plot.
+    ///
+    /// A draft is made while the view moves. It has a quarter of the pixels
+    /// to upload, and its margin holds true marks for a pan or a zoom out.
+    pub draft: bool,
 }
 
 impl View {
-    /// Returns the image's number of pixels along one side of `length`.
-    pub fn pixels(&self, length: f64) -> usize {
-        (length * self.scale_factor).ceil() as usize
+    /// Returns the area the image covers, in the plot's coordinates under [`View::zoom`].
+    pub fn extent(&self) -> Rect {
+        let margin = if self.draft { DRAFT_MARGIN } else { 0.0 };
+        let (across, down) = (margin * self.size.0, margin * self.size.1);
+        Rect::new(-across, -down, self.size.0 + across, self.size.1 + down)
+    }
+
+    /// Returns how many pixels of the image one unit of the plot spans.
+    pub fn pixels_per_unit(&self) -> f64 {
+        let sharpness = if self.draft { DRAFT_SHARPNESS } else { 1.0 };
+        self.scale_factor * sharpness
+    }
+
+    /// Returns the image's number of columns and rows.
+    pub fn pixels(&self) -> (usize, usize) {
+        let pixels = |length: f64| (length * self.pixels_per_unit()).ceil() as usize;
+        (
+            pixels(self.extent().width()),
+            pixels(self.extent().height()),
+        )
+    }
+
+    /// Returns where `point` of the plot lies in the image, in pixels.
+    pub fn in_pixels(&self, point: Point) -> Point {
+        ((point - self.extent().origin()) * self.pixels_per_unit()).to_point()
+    }
+
+    /// Returns whether both views show the same part of the data at the same size.
+    pub fn shows_what(&self, other: &Self) -> bool {
+        (self.zoom, self.size, self.scale_factor) == (other.zoom, other.size, other.scale_factor)
+    }
+
+    /// Returns where this view's image lies in a plot of `size` under the zoom `now`.
+    ///
+    /// An image made for a plot of another size is taken to span the same data.
+    pub fn carried_to(&self, now: Transform, size: (f64, f64)) -> Rect {
+        let (extent, grown) = (self.extent(), (size.0 / self.size.0, size.1 / self.size.1));
+        let moved = |x: f64, y: f64| now.apply(self.zoom.invert((x * grown.0, y * grown.1)));
+        Rect::from_points(moved(extent.x0, extent.y0), moved(extent.x1, extent.y1))
     }
 }
 
@@ -70,30 +119,41 @@ impl<B: Send + 'static> Refining<B> {
         self.built.clone()
     }
 
-    /// Returns `zoom` with the plot of the last frame, or `None` before the first frame.
-    pub fn view(&self, zoom: Transform) -> Option<View> {
+    /// Returns the view to build next for `zoom`, given the view of the image the chart shows.
+    ///
+    /// A view that shows something else gets a draft. Once the draft of the
+    /// current view is shown, the view has stopped, and it gets its full
+    /// image. Returns `None` before the first frame and when the full image
+    /// is shown.
+    pub fn next(&self, zoom: Transform, shown: Option<View>) -> Option<View> {
         let (size, scale_factor) = self.seen.get()?;
-        Some(View {
+        let draft = View {
             zoom,
             size,
             scale_factor,
-        })
+            draft: true,
+        };
+        match shown {
+            Some(shown) if shown.shows_what(&draft) => shown.draft.then_some(View {
+                draft: false,
+                ..draft
+            }),
+            _ => Some(draft),
+        }
     }
 
-    /// Starts `build` on a background thread, unless `view` is drawn, is being built, or a build is under way.
+    /// Starts `build` on a background thread, unless `view` is being built or another build is under way.
     ///
-    /// `drawn` is the view of the image the chart shows. `field` finds this
-    /// value in the page's view. When the build is done, the page is drawn
-    /// again, and a build for the view of that moment can start.
+    /// `field` finds this value in the page's view. When the build is done,
+    /// the page is drawn again, and the build for the view of that moment can start.
     pub fn aim<V: 'static>(
         &mut self,
         view: View,
-        drawn: Option<View>,
         cx: &mut Context<V>,
         field: fn(&mut V) -> &mut Self,
         build: impl FnOnce() -> B + Send + 'static,
     ) {
-        if self.task.is_some() || drawn == Some(view) || self.aimed_at == Some(view) {
+        if self.task.is_some() || self.aimed_at == Some(view) {
             return;
         }
         self.aimed_at = Some(view);
@@ -110,12 +170,35 @@ impl<B: Send + 'static> Refining<B> {
     }
 }
 
-/// Returns where an image that filled the plot under the zoom `made` lies under the zoom `now`.
+/// Draws `raster`, made for `made`, where its data lies in `plot` under `zoom`.
 ///
-/// `size` is the plot's size now. An image made for another size is taken to have filled that plot too.
-pub fn carried(made: Transform, now: Transform, size: (f64, f64)) -> Rect {
-    let moved = |corner: (f64, f64)| now.apply(made.invert(corner));
-    Rect::from_points(moved((0.0, 0.0)), moved(size))
+/// The parts of the plot that the image does not reach show `whole`, an image
+/// of all the data that filled the plot without zoom. Past [`MOST_MAGNIFIED`]
+/// they stay bare.
+pub fn draw_carried(
+    plot: &mut Frame<'_>,
+    raster: &Raster,
+    made: &View,
+    zoom: Transform,
+    whole: Option<&Raster>,
+) {
+    let size = (plot.width(), plot.height());
+    let covered = made.carried_to(zoom, size);
+    if let Some(whole) = whole.filter(|_| zoom.scale <= MOST_MAGNIFIED) {
+        let all = Rect::from_points(zoom.apply((0.0, 0.0)), zoom.apply(size));
+        for strip in bare(size, covered) {
+            let margin = Margin {
+                top: strip.y0,
+                right: size.0 - strip.x1,
+                bottom: size.1 - strip.y1,
+                left: strip.x0,
+            };
+            let mut part = plot.inset(margin);
+            part.clipped()
+                .draw(whole.stretched_over(all - strip.origin().to_vec2()));
+        }
+    }
+    plot.clipped().draw(raster.stretched_over(covered));
 }
 
 /// Returns the parts of a plot of `size` that `covered` leaves bare, as up to four rectangles.
@@ -141,17 +224,58 @@ pub fn bare(size: (f64, f64), covered: Rect) -> Vec<Rect> {
 mod tests {
     use super::*;
 
+    fn view(zoom: Transform, draft: bool) -> View {
+        View {
+            zoom,
+            size: (800.0, 400.0),
+            scale_factor: 2.0,
+            draft,
+        }
+    }
+
+    const CLOSER: Transform = Transform {
+        scale: 2.0,
+        x: -100.0,
+        y: 10.0,
+    };
+
     #[test]
-    fn an_image_stays_put_under_its_own_zoom() {
-        let zoom = Transform {
-            scale: 3.0,
-            x: -40.0,
-            y: 25.0,
-        };
-        let same = carried(zoom, zoom, (800.0, 400.0));
+    fn a_full_image_covers_the_plot_at_the_windows_pixels() {
+        let full = view(Transform::IDENTITY, false);
+        assert_eq!(full.extent(), Rect::new(0.0, 0.0, 800.0, 400.0));
+        assert_eq!(full.pixels(), (1600, 800));
+        assert_eq!(
+            full.in_pixels(Point::new(10.0, 20.0)),
+            Point::new(20.0, 40.0)
+        );
+    }
+
+    #[test]
+    fn a_draft_reaches_past_the_plot_with_fewer_pixels() {
+        let draft = view(Transform::IDENTITY, true);
+        assert_eq!(draft.extent(), Rect::new(-160.0, -80.0, 960.0, 480.0));
+        assert_eq!(draft.pixels(), (1120, 560));
+        assert_eq!(draft.in_pixels(Point::new(-160.0, -80.0)), Point::ZERO);
+        assert_eq!(
+            draft.in_pixels(Point::new(0.0, 0.0)),
+            Point::new(160.0, 80.0)
+        );
+    }
+
+    #[test]
+    fn an_image_stays_put_under_its_own_zoom_and_moves_with_another() {
+        let size = (800.0, 400.0);
+        let full = view(Transform::IDENTITY, false);
+        assert_eq!(full.carried_to(Transform::IDENTITY, size), full.extent());
+        let closer = full.carried_to(CLOSER, size);
+        assert_eq!(closer, Rect::new(-100.0, 10.0, 1500.0, 810.0));
+        // In a plot twice as wide, the image spans the same data.
+        let wider = full.carried_to(Transform::IDENTITY, (1600.0, 400.0));
+        assert_eq!(wider, Rect::new(0.0, 0.0, 1600.0, 400.0));
+
+        let same = view(CLOSER, true).carried_to(CLOSER, size);
         let corners = [same.x0, same.y0, same.x1, same.y1];
-        let expected = [0.0, 0.0, 800.0, 400.0];
-        let pairs = corners.iter().zip(expected);
+        let pairs = corners.iter().zip([-160.0, -80.0, 960.0, 480.0]);
         assert!(
             pairs
                 .into_iter()
@@ -160,15 +284,17 @@ mod tests {
     }
 
     #[test]
-    fn an_image_grows_and_shifts_with_the_zoom_that_follows() {
-        let made = Transform::IDENTITY;
-        let now = Transform {
-            scale: 2.0,
-            x: -100.0,
-            y: 10.0,
-        };
-        let moved = carried(made, now, (800.0, 400.0));
-        assert_eq!(moved, Rect::new(-100.0, 10.0, 1500.0, 810.0));
+    fn a_moving_view_gets_drafts_and_a_stopped_one_its_full_image() {
+        let refining = Refining::<()>::default();
+        assert_eq!(refining.next(CLOSER, None), None);
+        refining.seen().set(Some(((800.0, 400.0), 2.0)));
+
+        let (draft, full) = (view(CLOSER, true), view(CLOSER, false));
+        assert_eq!(refining.next(CLOSER, None), Some(draft));
+        let elsewhere = view(Transform::IDENTITY, false);
+        assert_eq!(refining.next(CLOSER, Some(elsewhere)), Some(draft));
+        assert_eq!(refining.next(CLOSER, Some(draft)), Some(full));
+        assert_eq!(refining.next(CLOSER, Some(full)), None);
     }
 
     #[test]

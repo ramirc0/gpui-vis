@@ -1,16 +1,16 @@
 //! A scatter plot of 1,000,000 dots or more, to show what a redraw costs. Scroll or pinch to zoom, drag to pan.
 //!
 //! The dots are one image. A pointer move draws the same image. A zoom or a pan asks for a new
-//! image, which is made off the main thread. Until it is there, the page stretches the last one
-//! over an image of all the dots, so no part of the plot is bare.
+//! image, which is made off the main thread, as are the points when the page opens. Until an
+//! image is there, the page stretches the last one. See `zooming` for drafts and full images.
 //!
 //! The heat scatter page colors each dot by how dense the points are around it.
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use gpui::{AnyView, App, AppContext, Context, IntoElement, Render, Window};
+use gpui::{AnyView, App, AppContext, Context, IntoElement, Render, Task, Window};
 use gpui_vis::{
-    Circle, Margin, Point, Raster, Theme, axis, chart, grid, nearest_point, palette,
+    Circle, Label, Margin, Point, Raster, Theme, axis, chart, grid, nearest_point, palette,
     raster::{Coverage, Painting, bgra},
     scale,
     stats::Density2d,
@@ -19,7 +19,7 @@ use gpui_vis::{
 
 use crate::{
     data::{clustered_points, roessler_attractor},
-    zooming::{Refining, View, bare, carried},
+    zooming::{Refining, View, draw_carried},
 };
 
 const MARGIN: Margin = Margin {
@@ -30,7 +30,10 @@ const MARGIN: Margin = Margin {
 };
 
 struct BenchmarkDotsExample {
-    data: Data,
+    /// `None` until the points are made.
+    data: Option<Data>,
+    /// Makes the points off the main thread.
+    _making: Task<()>,
     zoom: Transform,
     refining: Refining<Built>,
     /// The dots as last drawn.
@@ -70,35 +73,43 @@ struct Drawn {
 
 /// Opens the page with two loose clusters.
 pub fn open(cx: &mut App) -> AnyView {
-    opened(clustered_points(1_000_000), plain(0.15), cx)
+    opened(|| Data::of(&clustered_points(1_000_000), plain(0.15)), cx)
 }
 
 /// Opens the page with 5,000,000 points of the Rössler attractor, the example of jupyter-scatter.
 pub fn open_roessler(cx: &mut App) -> AnyView {
-    opened(roessler_attractor(5_000_000), plain(0.02), cx)
+    opened(|| Data::of(&roessler_attractor(5_000_000), plain(0.02)), cx)
 }
 
-/// Opens the page as a heat scatter: each dot takes the color of the density at its place.
+/// Opens the page as a heat scatter: each dot takes the color of the density around it.
 ///
-/// The recipe is that of R's `MASS::kde2d` on 256 by 256 nodes, with a
-/// reversed Spectral ramp from the least to the greatest density of a point.
+/// The density is that of R's `MASS::kde2d` on 256 by 256 nodes, blended
+/// between the nodes, with a reversed Spectral ramp from the least to the
+/// greatest density of a point.
 pub fn open_heat(cx: &mut App) -> AnyView {
-    let points = clustered_points(1_000_000);
-    let density = Density2d::new(points.iter().copied(), 256);
-    let at = |point: &(f64, f64)| density.as_ref().map_or(0.0, |density| density.at(*point));
-    let densities: Vec<f64> = points.iter().map(at).collect();
-    let (least, greatest) = densities
-        .iter()
-        .fold((f64::INFINITY, 0.0f64), |(least, greatest), density| {
-            (least.min(*density), greatest.max(*density))
-        });
-    let color = |density: &f64| {
-        bgra(palette::spectral(
-            1.0 - (density - least) / (greatest - least),
-        ))
-    };
-    let colors = densities.iter().map(color).collect();
-    opened(points, Look::Heat(colors), cx)
+    opened(
+        || {
+            let points = clustered_points(1_000_000);
+            let density = Density2d::new(points.iter().copied(), 256);
+            let around = |point: &(f64, f64)| {
+                let density = density.as_ref();
+                density.map_or(0.0, |density| density.interpolated(*point))
+            };
+            let densities: Vec<f64> = points.iter().map(around).collect();
+            let (least, greatest) = densities
+                .iter()
+                .fold((f64::INFINITY, 0.0f64), |(least, greatest), density| {
+                    (least.min(*density), greatest.max(*density))
+                });
+            let color = |density: &f64| {
+                bgra(palette::spectral(
+                    1.0 - (density - least) / (greatest - least),
+                ))
+            };
+            Data::of(&points, Look::Heat(densities.iter().map(color).collect()))
+        },
+        cx,
+    )
 }
 
 /// Returns the look of dots in the theme's first color, each this opaque.
@@ -106,27 +117,40 @@ fn plain(opacity: f32) -> Look {
     Look::Plain(bgra(Theme::default().palette[0].opacity(opacity)))
 }
 
-fn opened(points: Rc<[(f64, f64)]>, look: Look, cx: &mut App) -> AnyView {
-    let widened = |extent: (f64, f64), value: f64| (extent.0.min(value), extent.1.max(value));
-    let nothing = (f64::INFINITY, f64::NEG_INFINITY);
-    let extent = points.iter().fold((nothing, nothing), |(x, y), point| {
-        (widened(x, point.0), widened(y, point.1))
-    });
-    let example = BenchmarkDotsExample {
-        data: Data {
-            points: points.iter().copied().collect(),
-            extent,
-            look,
-        },
+/// Opens a page that shows what `make` returns, once it has run off the main thread.
+fn opened(make: fn() -> Data, cx: &mut App) -> AnyView {
+    cx.new(|cx| BenchmarkDotsExample {
+        data: None,
+        _making: cx.spawn(async move |page, cx| {
+            let data = cx.background_executor().spawn(async move { make() }).await;
+            page.update(cx, |page: &mut BenchmarkDotsExample, cx| {
+                page.data = Some(data);
+                cx.notify();
+            })
+            .ok();
+        }),
         zoom: Transform::IDENTITY,
         refining: Refining::default(),
         drawn: Rc::default(),
         whole: Rc::default(),
-    };
-    cx.new(|_| example).into()
+    })
+    .into()
 }
 
 impl Data {
+    fn of(points: &[(f64, f64)], look: Look) -> Self {
+        let widened = |extent: (f64, f64), value: f64| (extent.0.min(value), extent.1.max(value));
+        let nothing = (f64::INFINITY, f64::NEG_INFINITY);
+        let extent = points.iter().fold((nothing, nothing), |(x, y), point| {
+            (widened(x, point.0), widened(y, point.1))
+        });
+        Self {
+            points: points.into(),
+            extent,
+            look,
+        }
+    }
+
     /// Returns the x and y scales of a plot of `size` under `zoom`.
     fn scales(&self, zoom: Transform, size: (f64, f64)) -> (scale::Linear, scale::Linear) {
         let ((left, right), (bottom, top)) = self.extent;
@@ -141,15 +165,14 @@ impl Data {
         )
     }
 
-    /// Returns where each point lies in `view` and the pixels of the dots there.
+    /// Returns where each point lies in the plot of `view` and the pixels of the dots for it.
     fn painted(&self, view: View) -> Built {
         let (x, y) = self.scales(view.zoom, view.size);
         let place = |point: &(f64, f64)| Point::new(x.at(point.0), y.at(point.1));
         let dots: Vec<Point> = self.points.iter().map(place).collect();
-        let (columns, rows) = (view.pixels(view.size.0), view.pixels(view.size.1));
-        let in_pixels = |dot: &Point| (dot.to_vec2() * view.scale_factor).to_point();
-        let centers = dots.iter().map(in_pixels);
-        let radius = radius(view.zoom) * view.scale_factor;
+        let (columns, rows) = view.pixels();
+        let centers = dots.iter().map(|dot| view.in_pixels(*dot));
+        let radius = radius(view.zoom) * view.pixels_per_unit();
         let painting = match &self.look {
             Look::Plain(color) => {
                 let mut coverage = Coverage::new(columns, rows);
@@ -175,11 +198,10 @@ impl Render for BenchmarkDotsExample {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (data, zoom) = (self.data.clone(), self.zoom);
         let shown = self.drawn.borrow().as_ref().map(|drawn| drawn.view);
-        if let Some(view) = self.refining.view(zoom) {
-            let data = data.clone();
+        if let (Some(data), Some(view)) = (data.clone(), self.refining.next(zoom, shown)) {
             let build = move || data.painted(view);
             self.refining
-                .aim(view, shown, cx, |page| &mut page.refining, build);
+                .aim(view, cx, |page| &mut page.refining, build);
         }
         let (seen, built) = (self.refining.seen(), self.refining.built());
         let (drawn, whole) = (self.drawn.clone(), self.whole.clone());
@@ -191,11 +213,16 @@ impl Render for BenchmarkDotsExample {
         });
         chart(move |frame| {
             let mut plot = frame.inset(MARGIN);
+            let Some(data) = &data else {
+                plot.draw(Label::new("Making the points").at(plot.center()).centered());
+                return;
+            };
             let size = (plot.width(), plot.height());
             let view = View {
                 zoom,
                 size,
                 scale_factor: plot.scale_factor(),
+                draft: false,
             };
             seen.set(Some((size, view.scale_factor)));
             let (x, y) = data.scales(zoom, size);
@@ -208,14 +235,18 @@ impl Render for BenchmarkDotsExample {
 
             // The first frame has nothing to stretch, so it waits for its image.
             let first = || drawn.borrow().is_none().then(|| data.painted(view));
-            let fresh = built.take().or_else(first);
-            if let Some((view, dots, painting)) = fresh {
+            if let Some((made, dots, painting)) = built.take().or_else(first) {
                 let raster = plot.rasterized(painting);
-                if view.zoom == Transform::IDENTITY {
+                if made
+                    == (View {
+                        zoom: Transform::IDENTITY,
+                        ..view
+                    })
+                {
                     whole.replace(Some(raster.clone()));
                 }
                 drawn.replace(Some(Drawn {
-                    view,
+                    view: made,
                     dots: dots.into(),
                     raster,
                 }));
@@ -228,27 +259,11 @@ impl Render for BenchmarkDotsExample {
             else {
                 return;
             };
+            draw_carried(&mut plot, &raster, &made, zoom, whole.borrow().as_ref());
             plot.on_zoom(zoom, on_zoom);
-            if made != view {
-                let covered = carried(made.zoom, zoom, size);
-                if let Some(whole) = whole.borrow().as_ref() {
-                    let all = carried(Transform::IDENTITY, zoom, size);
-                    for strip in bare(size, covered) {
-                        let margin = Margin {
-                            top: strip.y0,
-                            right: size.0 - strip.x1,
-                            bottom: size.1 - strip.y1,
-                            left: strip.x0,
-                        };
-                        let mut part = plot.inset(margin);
-                        part.clipped()
-                            .draw(whole.stretched_over(all - strip.origin().to_vec2()));
-                    }
-                }
-                plot.clipped().draw(raster.stretched_over(covered));
+            if !made.shows_what(&view) {
                 return;
             }
-            plot.draw(&raster);
             let hovered = plot
                 .pointer()
                 .and_then(|pointer| nearest_point(&dots, pointer, 40.0))
