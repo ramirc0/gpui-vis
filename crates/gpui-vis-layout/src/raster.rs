@@ -51,7 +51,7 @@ pub struct Coverage {
     rows: usize,
     cells: Vec<f32>,
     /// The stamps of the last discs added, emptied. Kept for their memory.
-    corners: Vec<Vec<Stamp<()>>>,
+    corners: Vec<Stamp<()>>,
 }
 
 impl Coverage {
@@ -70,7 +70,7 @@ impl Coverage {
         Self {
             columns,
             rows,
-            cells: vec![0.0; columns * rows],
+            cells: zeros(columns * rows),
             corners: Vec::new(),
         }
     }
@@ -170,7 +170,8 @@ impl Coverage {
         };
         let deepest = DEEPEST * STEPS_PER_DISC as usize;
         let opacities: Vec<u8> = (0..=deepest).map(opacity).collect();
-        let mut pixels = [color[0], color[1], color[2], 0].repeat(self.cells.len());
+        // Each thread writes its pixels whole, so the fresh memory is first touched on many threads.
+        let mut pixels = vec![0; 4 * self.cells.len()];
         let per_thread = pixels_per_thread(self.cells.len());
         thread::scope(|scope| {
             let opacities = &opacities;
@@ -181,7 +182,7 @@ impl Coverage {
                 let mut color = move || {
                     for (pixel, discs) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(cells) {
                         let step = (discs * STEPS_PER_DISC).round() as usize;
-                        pixel[3] = opacities[step.min(deepest)];
+                        *pixel = [color[0], color[1], color[2], opacities[step.min(deepest)]];
                     }
                 };
                 if per_thread == self.cells.len() {
@@ -227,13 +228,12 @@ impl Coverage {
         let shares = shares(radius, reach);
         let centers = centers.into_iter().map(|center| (center.into(), ()));
         let kept = std::mem::take(&mut self.corners);
-        let mut bands = Bands::sorted(self.columns, self.rows, reach, centers, kept);
+        let bands = Bands::sorted(self.columns, self.rows, reach, centers, kept);
         bands.paint(&mut self.cells, 1, |cells, first_share, ()| {
             for (cell, share) in cells.iter_mut().zip(&shares[first_share..]) {
                 *cell += share;
             }
         });
-        bands.stamps.iter_mut().for_each(Vec::clear);
         self.corners = bands.stamps;
     }
 }
@@ -291,7 +291,7 @@ impl Painting {
         Self {
             columns,
             rows,
-            pixels: vec![0; 4 * columns * rows],
+            pixels: zeros(4 * columns * rows),
             scaled: true,
         }
     }
@@ -380,6 +380,14 @@ impl Painting {
             let pixels = pixels.as_chunks_mut::<4>().0.iter_mut();
             for (pixel, share) in pixels.zip(&shares[first_share..]) {
                 let over = (share * opacity) >> 8;
+                // Most pixels of a stamp lie outside the disc or, for an opaque color, wholly under it.
+                if over == 0 {
+                    continue;
+                }
+                if over == 256 {
+                    *pixel = [color[0], color[1], color[2], 255];
+                    continue;
+                }
                 let mix = |above: u8, below: u8| {
                     ((u32::from(above) * over + u32::from(below) * (256 - over)) >> 8) as u8
                 };
@@ -415,14 +423,28 @@ impl Painting {
         } else {
             &mut []
         };
-        for pixel in scaled.as_chunks_mut::<4>().0 {
-            let opacity = u32::from(pixel[3]);
-            if opacity > 0 && opacity < 255 {
-                let whole =
-                    |scaled: u8| ((u32::from(scaled) * 255 + opacity / 2) / opacity).min(255) as u8;
-                *pixel = [whole(pixel[0]), whole(pixel[1]), whole(pixel[2]), pixel[3]];
+        let per_thread = pixels_per_thread(scaled.len() / 4);
+        let alone = 4 * per_thread >= scaled.len();
+        thread::scope(|scope| {
+            for pixels in scaled.chunks_mut(4 * per_thread) {
+                let mut whole_colors = move || {
+                    for pixel in pixels.as_chunks_mut::<4>().0 {
+                        let opacity = u32::from(pixel[3]);
+                        if opacity > 0 && opacity < 255 {
+                            let whole = |scaled: u8| {
+                                ((u32::from(scaled) * 255 + opacity / 2) / opacity).min(255) as u8
+                            };
+                            *pixel = [whole(pixel[0]), whole(pixel[1]), whole(pixel[2]), pixel[3]];
+                        }
+                    }
+                };
+                if alone {
+                    whole_colors();
+                } else {
+                    scope.spawn(whole_colors);
+                }
             }
-        }
+        });
         self.scaled = false;
         self
     }
@@ -857,6 +879,24 @@ fn touched(pixels: usize, start: f64, length: f64, count: usize) -> Vec<Range<us
     }
 }
 
+/// Returns `length` zeros, written by several threads when they are many.
+///
+/// Fresh memory costs a page fault per page at its first write, about 12 ms
+/// for the pixels of a large window on one thread. The discs of a zoomed-in
+/// view are few and paint on one thread, so the faults are taken here.
+fn zeros<T: Copy + Default + Send>(length: usize) -> Vec<T> {
+    let mut zeros = vec![T::default(); length];
+    let per_thread = pixels_per_thread(length);
+    if per_thread < length {
+        thread::scope(|scope| {
+            for part in zeros.chunks_mut(per_thread) {
+                scope.spawn(|| part.fill(T::default()));
+            }
+        });
+    }
+    zeros
+}
+
 /// Returns how many of `pixels` pixels each thread colors: all of them when they are few.
 fn pixels_per_thread(pixels: usize) -> usize {
     let threads = thread::available_parallelism().map_or(1, NonZero::get);
@@ -867,22 +907,24 @@ fn pixels_per_thread(pixels: usize) -> usize {
     }
 }
 
-/// The stamps of one call, sorted into bands of rows that threads can paint apart.
+/// The stamps of one call, with the bands of rows that threads paint apart.
 ///
 /// A stamp is the square of cells about a disc. It is kept as its top left
 /// cell and what the disc carries, such as a color.
 struct Bands<T> {
     columns: usize,
-    rows_per_band: usize,
     /// The number of cells along a side of a stamp.
     side: usize,
-    /// Per band, in the order the discs came. A stamp over two bands is in both.
-    stamps: Vec<Vec<Stamp<T>>>,
-    discs: usize,
+    /// In the order the discs came.
+    stamps: Vec<Stamp<T>>,
+    /// The first row of each band, then the number of rows. Discs gather in
+    /// a few rows when the data is clustered, so a band is cut where it
+    /// holds its share of the discs, not its share of the rows.
+    edges: Vec<usize>,
 }
 
 impl<T: Copy + Sync> Bands<T> {
-    /// Sorts the stamps of `discs` that touch a grid of `columns` by `rows` cells.
+    /// Collects the stamps of `discs` that touch a grid of `columns` by `rows` cells.
     ///
     /// A center moves to the nearest quarter of a cell, and its stamp reaches
     /// `reach` cells to each side of its cell. `stamps` is reused for its memory.
@@ -891,16 +933,11 @@ impl<T: Copy + Sync> Bands<T> {
         rows: usize,
         reach: isize,
         discs: impl Iterator<Item = (Point, T)>,
-        mut stamps: Vec<Vec<Stamp<T>>>,
+        mut stamps: Vec<Stamp<T>>,
     ) -> Self {
-        // Bands of rows share no cell, so each can have a thread of its own.
-        let threads = thread::available_parallelism().map_or(1, NonZero::get);
-        let most_bands = threads.min(MOST_THREADS).min(rows);
-        // A power of two, so that the band of a row is a shift. A division per disc costs more.
-        let rows_per_band = rows.div_ceil(most_bands).next_power_of_two();
-        let shift = rows_per_band.trailing_zeros();
-        stamps.resize_with(rows.div_ceil(rows_per_band), Vec::new);
-        let mut count = 0;
+        stamps.clear();
+        stamps.reserve(discs.size_hint().0);
+        let mut discs_in_row = vec![0usize; rows];
         // Moved by the reach, a center that can touch the grid is not negative,
         // so cutting off a fraction is the floor. `f64::floor` is a call on x86-64.
         let (moved, span) = (reach as f64, (2 * reach) as f64);
@@ -918,19 +955,30 @@ impl<T: Copy + Sync> Bands<T> {
                 x / STEPS_PER_CELL - 2 * reach,
                 y / STEPS_PER_CELL - 2 * reach,
             );
-            let first_band = top.max(0) >> shift;
-            let last_band = (top + 2 * reach).min(rows as isize - 1) >> shift;
-            for band in first_band..=last_band {
-                stamps[band as usize].push((left as i32, top as i32, step as u8, carried));
-            }
-            count += 1;
+            discs_in_row[(top + reach).clamp(0, rows as isize - 1) as usize] += 1;
+            stamps.push((left as i32, top as i32, step as u8, carried));
         }
+        let threads = thread::available_parallelism().map_or(1, NonZero::get);
+        let bands = if stamps.len() < DISCS_PER_THREAD {
+            1
+        } else {
+            threads.min(MOST_THREADS)
+        };
+        let mut edges = vec![0];
+        let mut discs_above = 0;
+        for (row, discs) in discs_in_row.iter().enumerate() {
+            discs_above += discs;
+            let due = discs_above * bands >= edges.len() * stamps.len();
+            if due && edges.len() < bands && row + 1 < rows {
+                edges.push(row + 1);
+            }
+        }
+        edges.push(rows);
         Self {
             columns,
-            rows_per_band,
             side: (2 * reach + 1) as usize,
             stamps,
-            discs: count,
+            edges,
         }
     }
 
@@ -939,22 +987,24 @@ impl<T: Copy + Sync> Bands<T> {
     /// `cells` holds the grid row by row, `per_cell` values for each cell.
     /// `paint` gets the values of the cells the row covers, the index of the
     /// row's first share in what [`shares`] returns, and what the disc carries.
+    /// Each band has a thread, which reads every stamp and paints the rows in its band.
     fn paint<C: Send>(
         &self,
-        cells: &mut [C],
+        mut cells: &mut [C],
         per_cell: usize,
         paint: impl Fn(&mut [C], usize, T) + Sync,
     ) {
         let (columns, side) = (self.columns as isize, self.side as isize);
         let row_length = per_cell * self.columns;
-        let bands = cells.chunks_mut(self.rows_per_band * row_length);
         thread::scope(|scope| {
             let paint = &paint;
-            for (index, (band, stamps)) in bands.zip(&self.stamps).enumerate() {
-                let first_row = (index * self.rows_per_band) as isize;
-                let last_row = first_row + (band.len() / row_length) as isize;
+            for rows in self.edges.windows(2) {
+                let (band, below) =
+                    std::mem::take(&mut cells).split_at_mut((rows[1] - rows[0]) * row_length);
+                cells = below;
+                let (first_row, last_row) = (rows[0] as isize, rows[1] as isize);
                 let mut paint_band = move || {
-                    for &(left, top, step, carried) in stamps {
+                    for &(left, top, step, carried) in &self.stamps {
                         let (left, top) = (left as isize, top as isize);
                         let (first, last) = (left.max(0), (left + side).min(columns));
                         for row in top.max(first_row)..(top + side).min(last_row) {
@@ -966,7 +1016,7 @@ impl<T: Copy + Sync> Bands<T> {
                         }
                     }
                 };
-                if self.discs < DISCS_PER_THREAD {
+                if self.edges.len() == 2 {
                     paint_band();
                 } else {
                     scope.spawn(paint_band);
@@ -1084,6 +1134,21 @@ mod tests {
         ];
         coverage.add_discs(nowhere, 2.0);
         assert_eq!(total(&coverage), 0.0);
+    }
+
+    #[test]
+    fn discs_that_crowd_a_few_rows_add_what_one_thread_adds() {
+        // Bands cut by disc count are thinner here than a disc is tall.
+        let center = |step: usize| ((step * 37 % 400) as f64 + 0.5, 150.0 + (step % 5) as f64);
+        let centers: Vec<(f64, f64)> = (0..2 * DISCS_PER_THREAD).map(center).collect();
+        let mut threaded = Coverage::new(400, 300);
+        threaded.add_discs(centers.iter().copied(), 3.5);
+        let mut alone = Coverage::new(400, 300);
+        for few in centers.chunks(DISCS_PER_THREAD / 2) {
+            alone.add_discs(few.iter().copied(), 3.5);
+        }
+        assert_eq!(threaded, alone);
+        assert!(total(&threaded) > 0.0);
     }
 
     #[test]
