@@ -28,6 +28,7 @@ mod frame;
 mod gesture;
 pub mod grid;
 mod label;
+pub mod lasso;
 mod legend;
 pub mod palette;
 mod path_cache;

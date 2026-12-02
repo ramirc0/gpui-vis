@@ -1,0 +1,114 @@
+//! Selecting marks by drawing around them.
+
+use std::{cell::RefCell, rc::Rc};
+
+use gpui::{App, CursorStyle, Window};
+pub use gpui_vis_layout::lasso::Lasso;
+use kurbo::{Line, Point};
+
+use crate::{Curve, Frame, Stroke, shape};
+
+/// The least distance, in pixels, between two corners of a lasso as it is drawn.
+const LEAST_STEP: f64 = 2.0;
+
+/// A lasso as a drag has drawn it so far.
+///
+/// # Examples
+///
+/// ```
+/// use gpui_vis::lasso::{Lasso, LassoDrag};
+///
+/// let drag = LassoDrag { lasso: Lasso::new([(0.0, 0.0), (9.0, 0.0), (0.0, 9.0)]), ended: true };
+/// assert!(drag.ended && drag.lasso.contains((2.0, 2.0)));
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct LassoDrag {
+    /// The pointer's path since the press, in the listening frame's coordinates.
+    pub lasso: Lasso,
+    /// Whether the button was released.
+    pub ended: bool,
+}
+
+impl Frame<'_> {
+    /// Calls `listener` with the lasso that a drag over this frame draws, and draws `drawn`.
+    ///
+    /// The lasso follows the pointer from the press on, and its end joins
+    /// its start. The listener is told at each move, and a last time with
+    /// `ended` set. Keep the lasso and pass it back as `drawn` to show its
+    /// outline, in this frame's coordinates. Drop it when the drag has
+    /// ended, or keep it to leave the outline on the chart.
+    ///
+    /// A press without movement reports a lasso of one corner, which holds
+    /// nothing. That clears a selection, as a click outside a brush does.
+    /// [`Lasso::mapped`] turns the lasso into one over the data, and
+    /// [`Lasso::indices_inside`] finds the points it holds. Call this after
+    /// drawing the marks, so the outline lies over them. A listener from
+    /// `cx.listener` fits.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::{cell::RefCell, rc::Rc};
+    ///
+    /// use gpui_vis::{Circle, chart, lasso::Lasso};
+    ///
+    /// let points: Vec<(f64, f64)> = (0..400).map(|step| (f64::from(step % 20) * 16.0, f64::from(step / 20) * 16.0)).collect();
+    /// let lasso: Rc<RefCell<Option<Lasso>>> = Rc::default();
+    /// let element = chart(move |frame| {
+    ///     for point in &points {
+    ///         let picked = lasso.borrow().as_ref().is_some_and(|lasso| lasso.contains(*point));
+    ///         frame.fill(Circle::new(*point, 3.0), if picked { gpui::red() } else { gpui::blue() });
+    ///     }
+    ///     let next = lasso.clone();
+    ///     frame.on_lasso(lasso.borrow().as_ref(), move |drag, window, _| {
+    ///         next.replace(Some(drag.lasso.clone()));
+    ///         window.refresh();
+    ///     });
+    /// });
+    /// ```
+    pub fn on_lasso(
+        &mut self,
+        drawn: Option<&Lasso>,
+        listener: impl Fn(&LassoDrag, &mut Window, &mut App) + 'static,
+    ) {
+        let (x, y) = (self.x_range(), self.y_range());
+        self.cursor(kurbo::Rect::new(x.0, y.1, x.1, y.0), CursorStyle::Crosshair);
+        if let Some(lasso) = drawn
+            && let [first, .., last] = lasso.corners()
+        {
+            let ink = self.theme().text;
+            self.fill(lasso.path(), ink.opacity(0.08));
+            self.stroke(
+                shape::line(lasso.corners().iter().copied(), Curve::Linear),
+                ink,
+            );
+            // The way back to the start, which a release would close.
+            self.stroke(
+                Line::new(*last, *first),
+                Stroke::new(ink.opacity(0.6)).dashed(4.0, 3.0),
+            );
+        }
+
+        // The listener under a press takes the whole drag, and so does its path.
+        let path: Rc<RefCell<Vec<Point>>> = Rc::default();
+        self.on_drag(move |drag, window, cx| {
+            let mut corners = path.borrow_mut();
+            if corners.is_empty() {
+                corners.push(drag.start);
+            }
+            let last = corners[corners.len() - 1];
+            if (drag.current - last).hypot() >= LEAST_STEP {
+                corners.push(drag.current);
+            }
+            let lasso_drag = LassoDrag {
+                lasso: Lasso::new(corners.iter().copied()),
+                ended: drag.ended,
+            };
+            if drag.ended {
+                corners.clear();
+            }
+            drop(corners);
+            listener(&lasso_drag, window, cx);
+        });
+    }
+}
