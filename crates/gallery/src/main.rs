@@ -4,7 +4,7 @@ use std::{borrow::Cow, cell::RefCell, rc::Rc};
 
 use gallery::{
     Example, FONT, FONT_FAMILY, examples,
-    pace::{Pace, readout, timed},
+    pace::{Pace, logs, readout, timed},
 };
 use gpui::{
     AnyView, App, Bounds, Context, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
@@ -34,6 +34,9 @@ impl Gallery {
         self.selected = index;
         self.page = (self.examples[index].open)(cx);
         self.pace.take();
+        if logs() {
+            eprintln!("page {}", self.examples[index].name);
+        }
         cx.notify();
     }
 }

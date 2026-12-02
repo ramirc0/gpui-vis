@@ -5,8 +5,9 @@
 use std::{
     cell::RefCell,
     collections::VecDeque,
-    mem,
+    env, mem,
     rc::Rc,
+    sync::LazyLock,
     time::{Duration, Instant},
 };
 
@@ -53,6 +54,23 @@ impl Pace {
         }
     }
 
+    /// Returns the cost of the last frame and its distance from the one before,
+    /// such as `1.420 ms, 16.7 ms after the last`. The first frame of a run has no distance.
+    pub fn latest(&self) -> String {
+        let mut latest = self.frames.iter().rev();
+        let Some((at, cost)) = latest.next() else {
+            return String::new();
+        };
+        let cost = cost.as_secs_f64() * 1000.0;
+        match latest.next() {
+            Some((before, _)) => {
+                let gap = at.duration_since(*before).as_secs_f64() * 1000.0;
+                format!("{cost:.3} ms, {gap:.1} ms after the last")
+            }
+            None => format!("{cost:.3} ms"),
+        }
+    }
+
     /// Returns the mean cost of a frame in the run, such as `1.42 ms`.
     ///
     /// A run of two or more frames adds its rate, as in `1.42 ms  60 fps`.
@@ -74,10 +92,19 @@ impl Pace {
     }
 }
 
+/// Returns whether the gallery was started with `GALLERY_LOG` set.
+///
+/// The gallery then prints each page it opens and each redraw to standard error,
+/// so the numbers of the readout can be read from a file.
+pub fn logs() -> bool {
+    static LOGS: LazyLock<bool> = LazyLock::new(|| env::var_os("GALLERY_LOG").is_some());
+    *LOGS
+}
+
 /// Wraps `page` so that each of its redraws is recorded in `pace`.
 ///
 /// A redraw is the page's render, layout, prepaint and paint. It leaves out
-/// what the GPU does with the frame afterward.
+/// what the GPU does with the frame afterward. With [`logs`], each redraw is also printed.
 pub fn timed(page: impl IntoElement, pace: Rc<RefCell<Pace>>) -> impl IntoElement {
     Timed {
         page: page.into_any_element(),
@@ -180,7 +207,11 @@ impl Element for Timed {
         cx: &mut App,
     ) {
         self.time(|page| page.paint(window, cx));
-        self.pace.borrow_mut().frame_drawn(Instant::now());
+        let mut pace = self.pace.borrow_mut();
+        pace.frame_drawn(Instant::now());
+        if logs() {
+            eprintln!("redraw {}", pace.latest());
+        }
     }
 }
 
@@ -221,6 +252,16 @@ mod tests {
     fn a_run_shows_its_mean_cost_and_its_rate() {
         let run = pace(&[(0, 2), (20, 4), (40, 6)]);
         assert_eq!(run.readout(), "4.00 ms  50 fps");
+    }
+
+    #[test]
+    fn the_latest_frame_has_its_cost_and_its_distance_from_the_one_before() {
+        assert_eq!(Pace::default().latest(), "");
+        assert_eq!(pace(&[(0, 3)]).latest(), "3.000 ms");
+        assert_eq!(
+            pace(&[(0, 3), (20, 5)]).latest(),
+            "5.000 ms, 20.0 ms after the last"
+        );
     }
 
     #[test]
