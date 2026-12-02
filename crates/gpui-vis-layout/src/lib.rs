@@ -1,5 +1,6 @@
 //! Scales, shape generators and layouts that turn data into geometry.
 
+pub mod brush;
 pub mod format;
 mod javascript;
 pub mod scale;
