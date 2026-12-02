@@ -870,10 +870,10 @@ mod tests {
         let (left, top, _, bottom) = plot(&recording);
         assert!(left < 30.0, "the pointer of `record` is at (30, 40)");
         let rule = Rect::new(left - 0.5, top, left + 0.5, bottom);
-        assert_eq!(recording.quads().last(), Some(&rule));
-        let [.., dot] = recording.paths()[..] else {
-            panic!("expected a dot on the hovered point");
+        let [.., rule_drawn, dot] = recording.quads()[..] else {
+            panic!("expected a rule and a dot on the hovered point");
         };
+        assert_eq!(rule_drawn, rule);
         assert_eq!(dot.center(), Point::new(left, bottom));
         let [tooltip] = &recording.tooltips()[..] else {
             panic!("expected one tooltip");

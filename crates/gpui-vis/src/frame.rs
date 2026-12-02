@@ -349,12 +349,11 @@ impl<'a> Frame<'a> {
 
     /// Fills `shape`.
     ///
-    /// Shapes with a non-finite coordinate are skipped. Rectangles land on
-    /// whole device pixels.
-    ///
-    /// Each call adds one item to paint. For thousands of small shapes in one
-    /// color, append them to one path and fill that. Where they overlap, a
-    /// translucent fill then shows once.
+    /// Shapes with a non-finite coordinate are skipped. Rectangles, rounded
+    /// rectangles and circles land on whole device pixels. GPUI draws those
+    /// three as quads, which stay cheap by the ten thousand. Any other shape
+    /// is a path, and many small paths paint faster as one
+    /// [`shape::merged`](gpui_vis_layout::shape::merged) path.
     ///
     /// # Examples
     ///
@@ -368,7 +367,12 @@ impl<'a> Frame<'a> {
     /// ```
     pub fn fill(&mut self, shape: impl Shape, fill: impl Into<Background>) {
         let background = fill.into();
-        if let Some(rect) = shape.as_rect() {
+        if let Some(circle) = shape.as_circle() {
+            let side = 2.0 * circle.radius;
+            let square = Rect::from_center_size(circle.center, (side, side));
+            let radii = RoundedRectRadii::from_single_radius(circle.radius);
+            self.quad(square, radii, background);
+        } else if let Some(rect) = shape.as_rect() {
             self.quad(rect, RoundedRectRadii::from_single_radius(0.0), background);
         } else if let Some(rounded) = shape.as_rounded_rect() {
             self.quad(rounded.rect(), rounded.radii(), background);
@@ -1168,10 +1172,22 @@ mod tests {
     }
 
     #[gpui::test]
-    fn slanted_lines_circles_and_paths_stay_paths(cx: &mut TestAppContext) {
+    fn a_filled_circle_becomes_a_quad_with_round_corners(cx: &mut TestAppContext) {
+        let recording = record(cx, |frame| {
+            frame.fill(Circle::new((50.0, 40.0), 4.0), red());
+        });
+        let [Item::Quad { rect, radii, .. }] = recording.items[..] else {
+            panic!("expected one quad");
+        };
+        assert_eq!(rect, Rect::new(46.0, 36.0, 54.0, 44.0));
+        assert_eq!(radii, RoundedRectRadii::from_single_radius(4.0));
+    }
+
+    #[gpui::test]
+    fn slanted_lines_outlines_and_paths_stay_paths(cx: &mut TestAppContext) {
         let recording = record(cx, |frame| {
             frame.stroke(Line::new((0.0, 0.0), (10.0, 10.0)), red());
-            frame.fill(Circle::new((50.0, 50.0), 4.0), red());
+            frame.stroke(Circle::new((50.0, 50.0), 4.0), red());
             let mut triangle = BezPath::new();
             triangle.move_to((0.0, 0.0));
             triangle.line_to((10.0, 0.0));
@@ -1181,7 +1197,7 @@ mod tests {
         });
         assert!(matches!(
             recording.items[..],
-            [Item::Stroke { .. }, Item::Fill { .. }, Item::Fill { .. }]
+            [Item::Stroke { .. }, Item::Stroke { .. }, Item::Fill { .. }]
         ));
     }
 
