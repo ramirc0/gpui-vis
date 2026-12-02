@@ -83,8 +83,8 @@ impl Render for DragExample {
                 let moved = Moved {
                     id: disc.id,
                     center: (
-                        (to.x / width).clamp(0.0, 1.0),
-                        (to.y / height).clamp(0.0, 1.0),
+                        to.x.clamp(disc.radius, width - disc.radius) / width,
+                        to.y.clamp(disc.radius, height - disc.radius) / height,
                     ),
                     dropped: drag.ended,
                 };
