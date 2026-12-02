@@ -10,7 +10,7 @@ use gpui_vis_layout::{
     format::{Format, Notation, Specifier, precision_fixed},
     jiff::tz::TimeZone,
     scale::{Band, Linear, Positional, Tick, Time, tick_step},
-    shape,
+    shape::{self, Curve},
 };
 use kurbo::{Circle, Line, Point, Rect};
 
@@ -296,12 +296,22 @@ impl XyChart {
             let uppers = ends.map(|((at, _), span)| Point::new(x.at(at), y.at(span.1)));
             tops.push((color, uppers.clone().collect::<Vec<Point>>()));
             let line = Stroke::new(color).width(LINE_WIDTH);
+            // A straight line through many points per pixel looks the same through a few.
+            let edge = |points: Vec<Point>| match series.curve {
+                Curve::Linear => shape::thinned(points),
+                _ => points,
+            };
             match series.mark {
-                Mark::Line => plot.stroke(shape::line(uppers, series.curve), line),
+                Mark::Line => plot.stroke(shape::line(edge(uppers.collect()), series.curve), line),
                 Mark::Area => {
-                    let area = shape::area_between(lowers, uppers.clone(), series.curve);
+                    let top = edge(uppers.clone().collect());
+                    let area = if self.stacked {
+                        shape::area_between(lowers, uppers.clone(), series.curve)
+                    } else {
+                        shape::area(top.iter().copied(), y.at(0.0), series.curve)
+                    };
                     plot.fill(area, color.opacity(AREA_OPACITY));
-                    plot.stroke(shape::line(uppers, series.curve), line);
+                    plot.stroke(shape::line(top, series.curve), line);
                 }
                 Mark::Dots => {
                     let centers = uppers.filter(|center| center.is_finite());
@@ -844,6 +854,24 @@ mod tests {
             bar.width(),
             (right - left) / 2.0 * (1.0 - BAR_PADDING)
         ));
+    }
+
+    #[gpui::test]
+    fn a_straight_series_keeps_a_few_points_per_pixel_column(cx: &mut TestAppContext) {
+        let wave = |step: u32| (f64::from(step), f64::from(step * 7919 % 101));
+        let dense = || (0..50_000).map(wave);
+        let longest = |recording: &Recording| recording.path_lengths().into_iter().max();
+
+        // The frame is 200 wide, and a column keeps four points at most.
+        let line = drawn(cx, XyChart::new().series(Series::line("Wave", dense())));
+        assert!(longest(&line) <= Some(800), "{:?}", longest(&line));
+        // The fill adds two corners on the baseline and the closing element.
+        let area = drawn(cx, XyChart::new().series(Series::area("Wave", dense())));
+        assert!(longest(&area) <= Some(1700), "{:?}", longest(&area));
+
+        let smooth = Series::line("Wave", dense()).curve(Curve::MonotoneX);
+        let smooth = drawn(cx, XyChart::new().series(smooth));
+        assert_eq!(longest(&smooth), Some(50_000));
     }
 
     #[gpui::test]
