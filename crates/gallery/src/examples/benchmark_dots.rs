@@ -17,7 +17,7 @@ use gpui::{AnyView, App, AppContext, Context, IntoElement, Render, Task, Window}
 use gpui_vis::{
     Circle, Label, Margin, Point, PointGrid, Rect, Theme, axis, chart, grid, nearest_point,
     palette,
-    raster::{Coverage, Dots, Painting, bgra},
+    raster::{Coverage, Levels, Painting, bgra},
     scale,
     stats::Density2d,
     zoom::PlaneZoom,
@@ -66,13 +66,14 @@ enum Look {
     /// One color. Dots that overlap darken.
     Plain {
         color: [u8; 4],
-        dots: Arc<Dots<()>>,
+        /// Each point counts once. A dot that stands for a crowd counts as often as the crowd is large.
+        dots: Arc<Levels<f32>>,
         /// The counts of the last image, kept for their memory. Fresh memory for a
         /// window of counts costs more than painting the dots into it.
         counts: Arc<Mutex<Coverage>>,
     },
     /// A color per point, by the density around it. A dot covers the ones below it in the plot.
-    Heat(Arc<Dots<[u8; 4]>>),
+    Heat(Arc<Levels<[u8; 4]>>),
 }
 
 /// The view an image was made for and the image's pixels. It is made on any thread.
@@ -86,6 +87,14 @@ pub fn open(cx: &mut App) -> AnyView {
 /// Opens the page with 5,000,000 points of the Rössler attractor, the example of jupyter-scatter.
 pub fn open_roessler(cx: &mut App) -> AnyView {
     opened(|| Data::plain(&roessler_attractor(5_000_000), 0.02), cx)
+}
+
+/// Opens the page with 20,000,000 points in two loose clusters.
+///
+/// So many are painted through levels of detail: where dots cover a spot
+/// many times over, one dot stands for the crowd.
+pub fn open_crowd(cx: &mut App) -> AnyView {
+    opened(|| Data::plain(&clustered_points(20_000_000), 0.01), cx)
 }
 
 /// Opens the page as a heat scatter: each dot takes the color of the density around it.
@@ -114,10 +123,18 @@ pub fn open_heat(cx: &mut App) -> AnyView {
                 ))
             };
             let dots = points.iter().copied().zip(densities.iter().map(color));
-            Data::of(&points, Look::Heat(Arc::new(Dots::new(dots))))
+            Data::of(&points, Look::Heat(Arc::new(Levels::new(dots, mean_color))))
         },
         cx,
     )
+}
+
+/// Returns the mean of `colors`, channel by channel.
+fn mean_color(colors: &[[u8; 4]]) -> [u8; 4] {
+    let sums = colors.iter().fold([0usize; 4], |sums, color| {
+        std::array::from_fn(|channel| sums[channel] + usize::from(color[channel]))
+    });
+    sums.map(|sum| (sum / colors.len()) as u8)
 }
 
 /// Opens a page that shows what `make` returns, once it has run off the main thread.
@@ -143,7 +160,9 @@ impl Data {
     /// Returns dots in the theme's first color, each this opaque.
     fn plain(points: &[(f64, f64)], opacity: f32) -> Self {
         let color = bgra(Theme::default().palette[0].opacity(opacity));
-        let dots = Dots::new(points.iter().map(|point| (*point, ())));
+        let dots = Levels::new(points.iter().map(|point| (*point, 1.0)), |weights| {
+            weights.iter().sum()
+        });
         let look = Look::Plain {
             color,
             dots: Arc::new(dots),
@@ -215,12 +234,12 @@ impl Data {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 counts.reset(columns, rows);
-                counts.add_dots(dots, over, radius);
+                counts.add_levels(dots, over, radius);
                 counts.painted(*color)
             }
             Look::Heat(dots) => {
                 let mut painting = Painting::new(columns, rows);
-                painting.add_dots(dots, over, radius);
+                painting.add_levels(dots, over, radius);
                 painting.finished()
             }
         };
