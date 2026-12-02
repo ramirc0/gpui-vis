@@ -16,6 +16,11 @@ const SAMPLES: usize = 4;
 /// The fewest discs that are worth more than one thread.
 const DISCS_PER_THREAD: usize = 50_000;
 const MOST_THREADS: usize = 8;
+/// How finely a disc's center is placed inside a cell, along one axis. A disc that
+/// snapped to the middle of its cell would jump as the view moves.
+const STEPS_PER_CELL: isize = 4;
+/// A disc to paint: the left and top cells of its square, the place of its center in its cell, and what it carries.
+type Stamp<T> = (i32, i32, u8, T);
 /// The fewest pixels that are worth more than one thread.
 const PIXELS_PER_THREAD: usize = 100_000;
 /// How finely a cell's coverage is told apart. Discs add sixteenths.
@@ -44,7 +49,7 @@ pub struct Coverage {
     rows: usize,
     cells: Vec<f32>,
     /// The stamps of the last discs added, emptied. Kept for their memory.
-    corners: Vec<Vec<(i32, i32, ())>>,
+    corners: Vec<Vec<Stamp<()>>>,
 }
 
 impl Coverage {
@@ -194,8 +199,8 @@ impl Coverage {
 
     /// Adds a disc of `radius` cells about each center.
     ///
-    /// A center moves to the middle of its cell first, so every disc has the
-    /// same outline and the cost per disc is a few additions. Cells at the rim
+    /// A center moves to the nearest quarter of a cell first, so a disc is
+    /// one of sixteen outlines and costs a few additions. Cells at the rim
     /// get the share of them that the disc covers. A center that is not
     /// finite is skipped, and so is the part of a disc outside the grid. A
     /// radius that is not above zero adds nothing.
@@ -206,7 +211,7 @@ impl Coverage {
     /// use gpui_vis_layout::raster::Coverage;
     ///
     /// let mut coverage = Coverage::new(5, 5);
-    /// coverage.add_discs([(2.2, 2.9)], 1.5);
+    /// coverage.add_discs([(2.45, 2.55)], 1.5);
     /// let row = |row: usize| &coverage.cells()[5 * row..5 * (row + 1)];
     /// assert_eq!(row(2), [0.0, 1.0, 1.0, 1.0, 0.0]);
     /// assert!(row(1)[1] > 0.0 && row(1)[1] < 1.0);
@@ -319,7 +324,7 @@ impl Painting {
     ///
     /// A disc covers what lies under it as far as its opacity goes. Its rim
     /// blends by the share of each pixel it covers. As in
-    /// [`Coverage::add_discs`], a center moves to the middle of its pixel, a
+    /// [`Coverage::add_discs`], a center moves to the nearest quarter of a pixel, a
     /// center that is not finite is skipped, and a radius that is not above
     /// zero paints nothing.
     ///
@@ -634,21 +639,21 @@ struct Bands<T> {
     /// The number of cells along a side of a stamp.
     side: usize,
     /// Per band, in the order the discs came. A stamp over two bands is in both.
-    stamps: Vec<Vec<(i32, i32, T)>>,
+    stamps: Vec<Vec<Stamp<T>>>,
     discs: usize,
 }
 
 impl<T: Copy + Sync> Bands<T> {
     /// Sorts the stamps of `discs` that touch a grid of `columns` by `rows` cells.
     ///
-    /// A center moves to the middle of its cell, and its stamp reaches `reach`
-    /// cells to each side. `stamps` is reused for its memory.
+    /// A center moves to the nearest quarter of a cell, and its stamp reaches
+    /// `reach` cells to each side of its cell. `stamps` is reused for its memory.
     fn sorted(
         columns: usize,
         rows: usize,
         reach: isize,
         discs: impl Iterator<Item = (Point, T)>,
-        mut stamps: Vec<Vec<(i32, i32, T)>>,
+        mut stamps: Vec<Vec<Stamp<T>>>,
     ) -> Self {
         // Bands of rows share no cell, so each can have a thread of its own.
         let threads = thread::available_parallelism().map_or(1, NonZero::get);
@@ -659,19 +664,26 @@ impl<T: Copy + Sync> Bands<T> {
         stamps.resize_with(rows.div_ceil(rows_per_band), Vec::new);
         let mut count = 0;
         // Moved by the reach, a center that can touch the grid is not negative,
-        // so cutting off its fraction is the floor. `f64::floor` is a call on x86-64.
+        // so cutting off a fraction is the floor. `f64::floor` is a call on x86-64.
         let (moved, span) = (reach as f64, (2 * reach) as f64);
+        let steps = STEPS_PER_CELL as f64;
         let (across, down) = (columns as f64 + span, rows as f64 + span);
         for (center, carried) in discs {
             let (x, y) = (center.x + moved, center.y + moved);
             if !(x >= 0.0 && x < across && y >= 0.0 && y < down) {
                 continue;
             }
-            let (left, top) = (x as isize - 2 * reach, y as isize - 2 * reach);
+            // The center, to the nearest step of a cell: the cell and the step inside it.
+            let (x, y) = ((x * steps + 0.5) as isize, (y * steps + 0.5) as isize);
+            let step = (y % STEPS_PER_CELL) * STEPS_PER_CELL + x % STEPS_PER_CELL;
+            let (left, top) = (
+                x / STEPS_PER_CELL - 2 * reach,
+                y / STEPS_PER_CELL - 2 * reach,
+            );
             let first_band = top.max(0) >> shift;
             let last_band = (top + 2 * reach).min(rows as isize - 1) >> shift;
             for band in first_band..=last_band {
-                stamps[band as usize].push((left as i32, top as i32, carried));
+                stamps[band as usize].push((left as i32, top as i32, step as u8, carried));
             }
             count += 1;
         }
@@ -688,7 +700,7 @@ impl<T: Copy + Sync> Bands<T> {
     ///
     /// `cells` holds the grid row by row, `per_cell` values for each cell.
     /// `paint` gets the values of the cells the row covers, the index of the
-    /// row's first share in a stamp, and what the disc carries.
+    /// row's first share in what [`shares`] returns, and what the disc carries.
     fn paint<C: Send>(
         &self,
         cells: &mut [C],
@@ -704,13 +716,14 @@ impl<T: Copy + Sync> Bands<T> {
                 let first_row = (index * self.rows_per_band) as isize;
                 let last_row = first_row + (band.len() / row_length) as isize;
                 let mut paint_band = move || {
-                    for &(left, top, carried) in stamps {
+                    for &(left, top, step, carried) in stamps {
                         let (left, top) = (left as isize, top as isize);
                         let (first, last) = (left.max(0), (left + side).min(columns));
                         for row in top.max(first_row)..(top + side).min(last_row) {
                             let start = (row - first_row) as usize * row_length;
                             let covered = per_cell * first as usize..per_cell * last as usize;
-                            let first_share = ((row - top) * side + first - left) as usize;
+                            let in_stamp = ((row - top) * side + first - left) as usize;
+                            let first_share = step as usize * (side * side) as usize + in_stamp;
                             paint(&mut band[start..][covered], first_share, carried);
                         }
                     }
@@ -725,26 +738,33 @@ impl<T: Copy + Sync> Bands<T> {
     }
 }
 
-/// Returns the share of each cell that a disc about the middle of the center cell covers.
+/// Returns the share of each cell that a disc covers, for each place of its center in the center cell.
 ///
-/// The cells run row by row, `reach` cells to each side of the center cell.
+/// The center lies a whole number of steps from the cell's left and top
+/// edges, [`STEPS_PER_CELL`] to a cell. The places run row by row, and so do
+/// the cells of each, `reach` cells to each side of the center cell.
 fn shares(radius: f64, reach: isize) -> Vec<f32> {
     let offsets = || -reach..=reach;
+    let steps = || 0..STEPS_PER_CELL;
+    // From the middle of the center cell to the disc's center.
+    let off_middle = |step: isize| step as f64 / STEPS_PER_CELL as f64 - 0.5;
     let sample =
         |cell: isize, step: usize| cell as f64 + (step as f64 + 0.5) / SAMPLES as f64 - 0.5;
-    let share = |column: isize, row: isize| {
+    let share = move |column: isize, row: isize, across: f64, down: f64| {
         let inside = (0..SAMPLES * SAMPLES).filter(|index| {
-            let (x, y) = (
-                sample(column, index % SAMPLES),
-                sample(row, index / SAMPLES),
-            );
+            let x = sample(column, index % SAMPLES) - across;
+            let y = sample(row, index / SAMPLES) - down;
             x * x + y * y <= radius * radius
         });
         inside.count() as f32 / (SAMPLES * SAMPLES) as f32
     };
-    offsets()
-        .flat_map(|row| offsets().map(move |column| share(column, row)))
-        .collect()
+    let places = steps().flat_map(|down| steps().map(move |across| (across, down)));
+    let stamp = |(across, down): (isize, isize)| {
+        let (across, down) = (off_middle(across), off_middle(down));
+        let cells = offsets().flat_map(move |row| offsets().map(move |column| (column, row)));
+        cells.map(move |(column, row)| share(column, row, across, down))
+    };
+    places.flat_map(stamp).collect()
 }
 
 #[cfg(test)]
@@ -769,14 +789,27 @@ mod tests {
     }
 
     #[test]
-    fn a_disc_is_the_same_wherever_its_center_falls_in_the_cell() {
+    fn a_disc_follows_its_center_by_quarters_of_a_cell() {
         let at = |center: (f64, f64)| {
             let mut coverage = Coverage::new(9, 9);
             coverage.add_discs([center], 2.5);
             coverage
         };
-        assert_eq!(at((4.0, 4.0)), at((4.99, 4.5)));
-        assert_ne!(at((4.0, 4.0)), at((5.0, 4.0)));
+        // Where the weight of the disc lies along x.
+        let balance = |coverage: &Coverage| {
+            let weighted = coverage.cells().iter().enumerate();
+            let moment: f64 = weighted
+                .map(|(cell, share)| ((cell % 9) as f64 + 0.5) * f64::from(*share))
+                .sum();
+            moment / total(coverage)
+        };
+        assert_eq!(at((4.5, 4.5)), at((4.55, 4.45)));
+        assert_ne!(at((4.5, 4.5)), at((4.75, 4.5)));
+        for center in [4.0, 4.25, 4.5, 4.75, 5.0] {
+            let disc = at((center, 4.5));
+            assert!((balance(&disc) - center).abs() < 0.02, "center {center}");
+            assert!((total(&disc) - total(&at((4.5, 4.5)))).abs() < 0.5);
+        }
     }
 
     #[test]
