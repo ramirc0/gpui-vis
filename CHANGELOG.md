@@ -26,5 +26,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Click, drag, zoom and brush gestures.
   - Color palettes and ramps, with light and dark themes.
   - `Frame::rasterized_dots` and `Raster`, which draw any number of dots as one image.
+  - `raster::Cells` and `Frame::rasterized_cells`, which draw a grid of any number of colored cells as one image. `Raster::stretched_over` draws an image at another size while a zoom lasts.
   - `XyChart`, which picks its scales and margins from the series it is given.
 - A gallery with one page per chart type, as a window or as PNG files.

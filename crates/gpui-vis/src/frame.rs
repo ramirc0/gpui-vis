@@ -16,7 +16,7 @@ use crate::{
     Drag, Stroke, Theme,
     gesture::{Listener, Listeners, Wheel},
     path_cache::{Outline, PathCache},
-    raster::{Raster, Scratch},
+    raster::{Cells, Raster, Scratch},
 };
 
 /// The outlines a chart keeps between frames. A path that GPUI cannot build is kept as `None`.
@@ -443,6 +443,50 @@ impl<'a> Frame<'a> {
         raster
     }
 
+    /// Returns an image of `cells` stretched over `over`, a rectangle in this frame's coordinates.
+    ///
+    /// The image is as large as this frame and as fine as the window's
+    /// pixels, as with [`Frame::rasterized_dots`]. The top row of `cells` is
+    /// at the top of `over`. Where cells are smaller than a pixel, the pixel
+    /// shows their mean color. Outside `over` the image is clear. Making the
+    /// image takes time in step with the frame's pixels or the cells in view,
+    /// whichever are more. Drawing it does not depend on either.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::{cell::RefCell, rc::Rc};
+    ///
+    /// use gpui_vis::{Raster, Rect, chart, palette, raster::Cells};
+    ///
+    /// let side = 1024;
+    /// let value = |cell: usize| ((cell % side) as f64 / 90.0).sin() * ((cell / side) as f64 / 70.0).cos();
+    /// let cells = Cells::new(side, (0..side * side).map(|cell| palette::viridis(0.5 + 0.5 * value(cell))));
+    /// let kept: Rc<RefCell<Option<Raster>>> = Rc::default();
+    /// let element = chart(move |frame| {
+    ///     let whole = Rect::new(0.0, 0.0, frame.width(), frame.height());
+    ///     let raster = kept
+    ///         .borrow_mut()
+    ///         .get_or_insert_with(|| frame.rasterized_cells(&cells, whole))
+    ///         .clone();
+    ///     frame.draw(&raster);
+    /// });
+    /// ```
+    pub fn rasterized_cells(&mut self, cells: &Cells, over: Rect) -> Raster {
+        let scale = f64::from(self.window.scale_factor());
+        let (origin, size) = (self.area.origin(), self.area.size());
+        let pixels = |length: f64| {
+            if length.is_finite() {
+                (length * scale).ceil() as usize
+            } else {
+                0
+            }
+        };
+        let over = (over.abs() - origin.to_vec2()).scale_from_origin(scale);
+        let image = (pixels(size.width), pixels(size.height));
+        Raster::of_cells(cells, image, over, size, self.cx)
+    }
+
     /// Strokes the outline of `shape`.
     ///
     /// Shapes with a non-finite coordinate are skipped. Horizontal and vertical
@@ -802,9 +846,9 @@ impl<'a> Frame<'a> {
             .shape_line(text, px(font_size as f32), &[run], None)
     }
 
-    /// Records `raster` from this frame's top left corner.
-    pub(crate) fn image(&mut self, raster: Raster) {
-        let area = Rect::from_origin_size(self.area.origin(), raster.size()) + self.offset;
+    /// Records `raster` stretched over `area`.
+    pub(crate) fn image(&mut self, raster: Raster, area: Rect) {
+        let area = area.abs() + self.offset;
         if area.is_finite() && area.area() > 0.0 {
             self.record(Item::Image { raster, area });
         }
@@ -1291,6 +1335,34 @@ mod tests {
         assert_eq!(opacity(70.0, 30.0), 255);
         assert_eq!(opacity(70.0, 35.0), 0);
         assert_eq!(opacity(139.0, 30.0), 0);
+    }
+
+    #[gpui::test]
+    fn rasterized_cells_fill_the_rectangle_they_are_stretched_over(cx: &mut TestAppContext) {
+        let mut scale = 0.0;
+        let recording = record(cx, |frame| {
+            scale = frame.window.scale_factor();
+            let cells = Cells::new(2, [red(), gpui::blue(), gpui::blue(), red()]);
+            let raster = frame.rasterized_cells(&cells, Rect::new(100.0, 0.0, 200.0, 100.0));
+            frame.draw(&raster);
+            frame.draw(raster.stretched_over(Rect::new(-50.0, 20.0, 350.0, 220.0)));
+        });
+        let [(raster, area), (_, stretched)] = &recording.images()[..] else {
+            panic!("expected the image twice");
+        };
+        assert_eq!(*area, Rect::new(0.0, 0.0, 200.0, 100.0));
+        assert_eq!(*stretched, Rect::new(-50.0, 20.0, 350.0, 220.0));
+        let image = raster.image();
+        let columns = (200.0 * scale) as usize;
+        let pixel = |x: f32, y: f32| {
+            let cell = (y * scale) as usize * columns + (x * scale) as usize;
+            let bytes = image.as_bytes(0).expect("one frame");
+            [0, 1, 2, 3].map(|channel| bytes[4 * cell + channel])
+        };
+        assert_eq!(pixel(50.0, 50.0), [0; 4]);
+        assert_eq!(pixel(125.0, 25.0), [0, 0, 255, 255]);
+        assert_eq!(pixel(175.0, 25.0), [255, 0, 0, 255]);
+        assert_eq!(pixel(125.0, 75.0), [255, 0, 0, 255]);
     }
 
     #[gpui::test]
