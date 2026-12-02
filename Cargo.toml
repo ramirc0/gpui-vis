@@ -8,13 +8,15 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 authors = ["Christian Ramirez"]
+keywords = ["gpui", "chart", "visualization", "d3", "plot"]
+categories = ["visualization", "gui"]
 
 [workspace.dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false }
 gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.15", default-features = false }
-gpui-vis = { path = "crates/gpui-vis" }
-gpui-vis-layout = { path = "crates/gpui-vis-layout" }
+gpui-vis = { path = "crates/gpui-vis", version = "0.1.0" }
+gpui-vis-layout = { path = "crates/gpui-vis-layout", version = "0.1.0" }
 jiff = "1"
 delaunator = "1.1"
 kurbo = "0.13"
