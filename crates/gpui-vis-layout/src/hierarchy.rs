@@ -11,9 +11,11 @@ use std::ops::Range;
 
 mod cluster;
 mod tree;
+mod treemap;
 
 pub use cluster::Cluster;
 pub use tree::Tree;
+pub use treemap::{Tile, Treemap};
 
 /// A tree of data, with a value, a depth and a height for each node.
 ///
@@ -269,6 +271,11 @@ impl<T> Hierarchy<T> {
     /// ```
     pub fn nodes(&self) -> impl DoubleEndedIterator<Item = Node<'_, T>> + ExactSizeIterator {
         (0..self.entries.len()).map(|index| self.node(index))
+    }
+
+    /// Returns each node's value, in index order.
+    fn values(&self) -> Vec<f64> {
+        self.entries.iter().map(|entry| entry.value).collect()
     }
 
     /// Returns the gap two neighbors in a row keep: 1 for siblings and 2 for

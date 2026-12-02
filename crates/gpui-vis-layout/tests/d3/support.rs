@@ -222,3 +222,31 @@ pub fn expected<const N: usize>(case: &str, layout: &str) -> Vec<[f64; N]> {
         .map(|row| std::array::from_fn(|at| number(&row[2 + at])))
         .collect()
 }
+
+impl Datum {
+    /// Returns a datum without children.
+    pub fn leaf(value: f64) -> Self {
+        Self {
+            value,
+            ..Self::default()
+        }
+    }
+
+    /// Returns a datum without a value of its own.
+    pub fn branch(children: impl IntoIterator<Item = Datum>) -> Self {
+        Self {
+            children: children.into_iter().collect(),
+            ..Self::default()
+        }
+    }
+
+    /// Returns a branch with one leaf per value.
+    pub fn leaves(values: impl IntoIterator<Item = f64>) -> Self {
+        Self::branch(values.into_iter().map(Self::leaf))
+    }
+}
+
+/// Rounds to two decimals as d3's tests do, with `Math.round(x * 100) / 100`.
+pub fn hundredths(value: f64) -> f64 {
+    (value * 100.0 + 0.5).floor() / 100.0
+}

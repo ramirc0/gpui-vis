@@ -24,6 +24,15 @@ pub(crate) fn min(a: f64, b: f64) -> f64 {
     }
 }
 
+/// Returns the larger number, or NaN if either is NaN, as `Math.max`. `f64::max` drops a NaN.
+pub(crate) fn max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.max(b)
+    }
+}
+
 /// Returns ten to the power `exponent`, correctly rounded as `Math.pow(10, exponent)` is. `powi` can be one step off.
 pub(crate) fn power_of_ten(exponent: i32) -> f64 {
     format!("1e{exponent}")
