@@ -128,10 +128,8 @@ impl Render for BenchmarkHeatmapExample {
         // Far enough in for a cell to span a good part of the plot.
         let closest = (grid.0.max(grid.1) as f64 / 4.0).max(400.0);
         let on_zoom = cx.listener(move |this, next: &Transform, _, cx| {
-            if (0.5..=closest).contains(&next.scale) {
-                this.zoom = *next;
-                cx.notify();
-            }
+            this.zoom = next.limited(this.zoom, 0.5, closest);
+            cx.notify();
         });
         chart(move |frame| {
             let mut plot = frame.inset(MARGIN);

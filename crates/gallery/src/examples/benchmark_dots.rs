@@ -217,10 +217,8 @@ impl Render for BenchmarkDotsExample {
         let (seen, built) = (self.refining.seen(), self.refining.built());
         let shown = self.shown.clone();
         let on_zoom = cx.listener(|this, next: &Transform, _, cx| {
-            if (0.5..=400.0).contains(&next.scale) {
-                this.zoom = *next;
-                cx.notify();
-            }
+            this.zoom = next.limited(this.zoom, 0.5, 400.0);
+            cx.notify();
         });
         chart(move |frame| {
             let mut plot = frame.inset(MARGIN);
