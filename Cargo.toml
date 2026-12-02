@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/gpui-vis-layout", "crates/gpui-vis", "crates/gallery"]
+members = ["crates/*"]
 default-members = ["crates/gpui-vis-layout", "crates/gpui-vis"]
 
 [workspace.package]
@@ -22,3 +22,8 @@ kurbo = "0.13"
 [workspace.lints.rust]
 missing_docs = "warn"
 unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+mod_module_files = "warn"

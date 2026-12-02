@@ -101,6 +101,10 @@ impl<T> Hierarchy<T> {
     /// let words: Vec<&str> = hierarchy.nodes().map(|node| *node.data()).collect();
     /// assert_eq!(words, ["ab", "a", "b"]);
     /// ```
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "every node but the root is pushed with a parent"
+    )]
     pub fn new<I>(root: T, mut children: impl FnMut(&T) -> I) -> Self
     where
         I: IntoIterator<Item = T>,
@@ -195,6 +199,10 @@ impl<T> Hierarchy<T> {
     /// let values: Vec<f64> = hierarchy.root().children().map(|node| node.value()).collect();
     /// assert_eq!(values, [3.0, 2.0, 1.0]);
     /// ```
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "the new order holds each node once"
+    )]
     pub fn sort(self, mut compare: impl FnMut(Node<'_, T>, Node<'_, T>) -> Ordering) -> Self {
         let mut order = vec![0];
         let mut ranges = Vec::with_capacity(self.entries.len());

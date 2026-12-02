@@ -357,6 +357,10 @@ impl Package {
 /// Returns the class hierarchy of the Flare toolkit, with the size of each class.
 ///
 /// The data comes from d3-hierarchy's tests.
+///
+/// # Panics
+///
+/// Panics if the bundled file has no root row.
 pub fn flare() -> Rc<Package> {
     // Each row follows its parent, so the open packages form a stack.
     let mut open: Vec<Package> = Vec::new();
