@@ -7,11 +7,11 @@ use std::{
 };
 
 use gpui::{
-    Anchor, AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, Hitbox,
-    HitboxBehavior, InspectorElementId, IntoElement as _, LayoutId, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, PinchEvent, Pixels,
-    Refineable as _, ScrollEvent, Style, StyleRefinement, Styled, Window, anchored, deferred, div,
-    point, px, relative, size,
+    Anchor, AnyElement, App, AvailableSpace, Bounds, CursorStyle, Element, ElementId,
+    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement as _, LayoutId,
+    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
+    PinchEvent, Pixels, Refineable as _, ScrollEvent, Style, StyleRefinement, Styled, Window,
+    anchored, deferred, div, point, px, relative, size,
 };
 use kurbo::{Point, Size};
 
@@ -127,6 +127,7 @@ pub struct Prepainted {
     hitbox: Hitbox,
     kept: Kept,
     tooltips: Vec<AnyElement>,
+    cursors: Vec<(Hitbox, CursorStyle)>,
 }
 
 impl Element for Chart {
@@ -196,7 +197,14 @@ impl Element for Chart {
                 }
             });
         }
+        let cursors = recording.cursors().into_iter().map(|(area, style)| {
+            let origin = bounds.origin + point(px(area.x0 as f32), px(area.y0 as f32));
+            let extent = gpui::size(px(area.width() as f32), px(area.height() as f32));
+            let over = Bounds::new(origin, extent);
+            (window.insert_hitbox(over, HitboxBehavior::Normal), style)
+        });
         Some(Prepainted {
+            cursors: cursors.collect(),
             recording,
             hitbox,
             kept,
@@ -230,6 +238,9 @@ impl Element for Chart {
             recording.reads_pointer(),
             window,
         );
+        for (hitbox, style) in &prepainted.cursors {
+            window.set_cursor_style(*style, hitbox);
+        }
         let Listeners {
             clicks,
             drags,

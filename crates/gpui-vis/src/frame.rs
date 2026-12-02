@@ -3,9 +3,10 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AnyElement, App, AppContext as _, Background, Bounds, ContentMask, Corners, FillOptions,
-    FillRule, FontStyle, Global, Hsla, IntoElement, PathBuilder, PathStyle, Pixels, ShapedLine,
-    SharedString, SvgTextFont, TextAlign, TextRun, TransformationMatrix, Window, point, px, size,
+    AnyElement, App, AppContext as _, Background, Bounds, ContentMask, Corners, CursorStyle,
+    FillOptions, FillRule, FontStyle, Global, Hsla, IntoElement, PathBuilder, PathStyle, Pixels,
+    ShapedLine, SharedString, SvgTextFont, TextAlign, TextRun, TransformationMatrix, Window, point,
+    px, size,
 };
 use kurbo::{
     Affine, BezPath, ParamCurve, PathEl, Point, Rect, RoundedRectRadii, Shape, Size, Vec2,
@@ -330,6 +331,14 @@ impl<'a> Frame<'a> {
         self.recording.listeners.drags.push(listener);
     }
 
+    /// Shows the pointer as `style` while it is over `area`. A later area lies over an earlier one.
+    pub(crate) fn cursor(&mut self, area: Rect, style: CursorStyle) {
+        let area = area.abs() + self.offset;
+        if area.is_finite() {
+            self.recording.cursors.push((area, style));
+        }
+    }
+
     /// Calls `listener` for each wheel or pinch step over this frame.
     pub(crate) fn on_wheel(&mut self, listener: impl Fn(&Wheel, &mut Window, &mut App) + 'static) {
         let listener = self.listener(listener);
@@ -548,6 +557,8 @@ pub(crate) struct Recording {
     /// The clip of the last item recorded.
     clip: Option<Rect>,
     listeners: Listeners,
+    /// Areas with their own pointer shape, in the chart's coordinates.
+    cursors: Vec<(Rect, CursorStyle)>,
     tooltips: Vec<Tooltip>,
 }
 
@@ -598,6 +609,7 @@ impl Recording {
             items: Vec::new(),
             clip: None,
             listeners: Listeners::default(),
+            cursors: Vec::new(),
             tooltips: Vec::new(),
         }
     }
@@ -612,6 +624,10 @@ impl Recording {
 
     pub(crate) fn reads_pointer(&self) -> bool {
         self.reads_pointer.get()
+    }
+
+    pub(crate) fn cursors(&mut self) -> Vec<(Rect, CursorStyle)> {
+        std::mem::take(&mut self.cursors)
     }
 
     pub(crate) fn listeners(&mut self) -> Listeners {

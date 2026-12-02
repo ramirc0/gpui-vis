@@ -21,6 +21,7 @@
 //! ```
 
 pub mod axis;
+pub mod brush;
 mod chart;
 mod frame;
 mod gesture;
