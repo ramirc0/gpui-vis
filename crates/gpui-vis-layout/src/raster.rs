@@ -16,6 +16,9 @@ const SAMPLES: usize = 4;
 /// The fewest discs that are worth more than one thread.
 const DISCS_PER_THREAD: usize = 50_000;
 const MOST_THREADS: usize = 8;
+/// The cores a painting leaves alone. A chart is painted beside the thread that draws
+/// the window and beside the compositor, and their frames are late when every core is taken.
+const SPARE_CORES: usize = 2;
 /// How finely a disc's center is placed inside a cell, along one axis. A disc that
 /// snapped to the middle of its cell would jump as the view moves.
 const STEPS_PER_CELL: isize = 4;
@@ -899,12 +902,17 @@ fn zeros<T: Copy + Default + Send>(length: usize) -> Vec<T> {
 
 /// Returns how many of `pixels` pixels each thread colors: all of them when they are few.
 fn pixels_per_thread(pixels: usize) -> usize {
-    let threads = thread::available_parallelism().map_or(1, NonZero::get);
     if pixels < 2 * PIXELS_PER_THREAD {
         pixels.max(1)
     } else {
-        pixels.div_ceil(threads.min(MOST_THREADS))
+        pixels.div_ceil(threads())
     }
+}
+
+/// Returns how many threads a large grid is painted on.
+fn threads() -> usize {
+    let cores = thread::available_parallelism().map_or(1, NonZero::get);
+    cores.saturating_sub(SPARE_CORES).clamp(1, MOST_THREADS)
 }
 
 /// The stamps of one call, with the bands of rows that threads paint apart.
@@ -958,11 +966,10 @@ impl<T: Copy + Sync> Bands<T> {
             discs_in_row[(top + reach).clamp(0, rows as isize - 1) as usize] += 1;
             stamps.push((left as i32, top as i32, step as u8, carried));
         }
-        let threads = thread::available_parallelism().map_or(1, NonZero::get);
         let bands = if stamps.len() < DISCS_PER_THREAD {
             1
         } else {
-            threads.min(MOST_THREADS)
+            threads()
         };
         let mut edges = vec![0];
         let mut discs_above = 0;
