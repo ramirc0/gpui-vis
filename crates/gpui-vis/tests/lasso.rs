@@ -157,3 +157,14 @@ fn a_lasso_stays_inside_its_frame(cx: &mut TestAppContext) {
     ];
     assert_eq!(corners(&last), expected.map(Point::from));
 }
+
+#[gpui::test]
+fn a_lasso_drag_names_the_keys_held_at_the_press(cx: &mut TestAppContext) {
+    let (seen, cx) = host(cx);
+    let left = MouseButton::Left;
+    cx.simulate_mouse_down(in_window((10., 10.)), left, Modifiers::shift());
+    cx.simulate_mouse_move(in_window((50., 10.)), left, Modifiers::default());
+    cx.simulate_mouse_up(in_window((50., 10.)), left, Modifiers::default());
+    assert!(seen.borrow().iter().all(|drag| drag.pressed_with.shift));
+    assert_eq!(seen.borrow().len(), 2);
+}

@@ -146,6 +146,7 @@ fn drag(start: (f64, f64), current: (f64, f64), ended: bool) -> Drag {
         start: start.into(),
         current: current.into(),
         ended,
+        pressed_with: Modifiers::default(),
     }
 }
 

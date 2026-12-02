@@ -3,7 +3,7 @@
 use gpui_vis_layout::zoom::Transform;
 use std::rc::Rc;
 
-use gpui::{App, Window};
+use gpui::{App, Modifiers, Window};
 use kurbo::{Point, Rect, Vec2};
 
 /// A press of the left button inside a frame and where the pointer has gone since.
@@ -14,10 +14,17 @@ use kurbo::{Point, Rect, Vec2};
 /// # Examples
 ///
 /// ```
+/// use gpui::Modifiers;
 /// use gpui_vis::{Drag, Point};
 ///
-/// let drag = Drag { start: Point::new(10.0, 20.0), current: Point::new(40.0, 20.0), ended: false };
+/// let drag = Drag {
+///     start: Point::new(10.0, 20.0),
+///     current: Point::new(40.0, 20.0),
+///     ended: false,
+///     pressed_with: Modifiers::shift(),
+/// };
 /// assert_eq!((drag.current - drag.start).x, 30.0);
+/// assert!(drag.pressed_with.shift);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Drag {
@@ -27,6 +34,11 @@ pub struct Drag {
     pub current: Point,
     /// Whether the button was released. A press without movement reports one ended drag.
     pub ended: bool,
+    /// The modifier keys that were held when the button went down.
+    ///
+    /// They let one frame tell two gestures apart. A pan ignores a drag
+    /// pressed with shift, which leaves that drag to a lasso or a brush.
+    pub pressed_with: Modifiers,
 }
 
 /// The zoom of a wheel or a pinch.

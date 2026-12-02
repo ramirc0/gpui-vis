@@ -308,3 +308,13 @@ fn a_drag_over_the_strip_pans_x_alone(cx: &mut TestAppContext) {
     assert_eq!((panned.x.shift, panned.y.shift), (40.0, 0.0));
     assert_eq!(panned.x.scale, 1.0);
 }
+
+#[gpui::test]
+fn a_drag_pressed_with_shift_does_not_pan(cx: &mut TestAppContext) {
+    let (seen, cx) = host(cx);
+    let left = MouseButton::Left;
+    cx.simulate_mouse_down(point(px(200.), px(100.)), left, Modifiers::shift());
+    cx.simulate_mouse_move(point(px(215.), px(95.)), left, Modifiers::shift());
+    cx.simulate_mouse_up(point(px(220.), px(90.)), left, Modifiers::shift());
+    assert_eq!(seen.borrow().transforms, []);
+}

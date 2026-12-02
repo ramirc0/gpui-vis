@@ -86,7 +86,8 @@ impl Frame<'_> {
     /// Calls `listener` with the transform that follows `transform` after each zoom or pan step over this frame.
     ///
     /// The wheel and a pinch zoom about the pointer. A drag pans, and so does
-    /// scrolling sideways. The transform maps the content's coordinates to
+    /// scrolling sideways. A drag pressed with shift does not pan, so that
+    /// [`Frame::on_lasso`] can take it on the same frame. The transform maps the content's coordinates to
     /// this frame's. Draw each point through [`Transform::apply`], or zoom two
     /// scales with [`Transform::rescale_x`] and [`Transform::rescale_y`].
     ///
@@ -130,6 +131,9 @@ impl Frame<'_> {
             }
         });
         self.on_drag(move |drag, window, cx| {
+            if drag.pressed_with.shift {
+                return;
+            }
             let travel = drag.current - drag.start;
             let next = Transform {
                 x: transform.x + travel.x,
@@ -146,8 +150,9 @@ impl Frame<'_> {
     /// bottom axis, as wide as the plot, registers with [`Axes::X`], and one
     /// over the left axis, as high as the plot, with [`Axes::Y`]. A scroll
     /// over an axis then zooms that axis alone, and a drag there pans it
-    /// alone. The listener limits the value, with [`AxisZoom::limited`] and
-    /// [`AxisZoom::within`], before it stores it.
+    /// alone. A drag pressed with shift does not pan. The listener limits
+    /// the value, with [`AxisZoom::limited`] and [`AxisZoom::within`],
+    /// before it stores it.
     ///
     /// # Examples
     ///
@@ -178,6 +183,9 @@ impl Frame<'_> {
             move |wheel, window, cx| listener(&zoom.then(wheel.zoomed, axes), window, cx)
         });
         self.on_drag(move |drag, window, cx| {
+            if drag.pressed_with.shift {
+                return;
+            }
             let travel = drag.current - drag.start;
             let pull = Transform {
                 scale: 1.0,

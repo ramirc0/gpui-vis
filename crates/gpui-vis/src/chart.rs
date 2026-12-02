@@ -151,6 +151,7 @@ struct Pointer {
 struct Press {
     /// In the chart's coordinates.
     start: Point,
+    modifiers: gpui::Modifiers,
     drags: Vec<Listener<Drag>>,
 }
 
@@ -161,6 +162,7 @@ impl Press {
                 start: self.start - drag.offset,
                 current: current - drag.offset,
                 ended,
+                pressed_with: self.modifiers,
             };
             (drag.handler)(&drag_in_frame, window, cx);
         }
@@ -396,7 +398,12 @@ fn track_presses(
                 let start = local(event.position, hitbox.bounds);
                 let under = |drag: &&Listener<Drag>| drag.area.contains(start);
                 let drags = drags.iter().filter(under).cloned().collect();
-                pointer.press.replace(Some(Press { start, drags }));
+                let modifiers = event.modifiers;
+                pointer.press.replace(Some(Press {
+                    start,
+                    modifiers,
+                    drags,
+                }));
             }
         }
     });

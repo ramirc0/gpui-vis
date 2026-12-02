@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use gpui::{App, CursorStyle, Window};
+use gpui::{App, CursorStyle, Modifiers, Window};
 pub use gpui_vis_layout::lasso::Lasso;
 use kurbo::{Line, Point, Rect};
 
@@ -16,9 +16,14 @@ const LEAST_STEP: f64 = 2.0;
 /// # Examples
 ///
 /// ```
+/// use gpui::Modifiers;
 /// use gpui_vis::lasso::{Lasso, LassoDrag};
 ///
-/// let drag = LassoDrag { lasso: Lasso::new([(0.0, 0.0), (9.0, 0.0), (0.0, 9.0)]), ended: true };
+/// let drag = LassoDrag {
+///     lasso: Lasso::new([(0.0, 0.0), (9.0, 0.0), (0.0, 9.0)]),
+///     ended: true,
+///     pressed_with: Modifiers::shift(),
+/// };
 /// assert!(drag.ended && drag.lasso.contains((2.0, 2.0)));
 /// ```
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +32,8 @@ pub struct LassoDrag {
     pub lasso: Lasso,
     /// Whether the button was released.
     pub ended: bool,
+    /// The modifier keys that were held when the button went down.
+    pub pressed_with: Modifiers,
 }
 
 impl Frame<'_> {
@@ -45,6 +52,10 @@ impl Frame<'_> {
     /// [`Lasso::indices_inside`] finds the points it holds. Call this after
     /// drawing the marks, so the outline lies over them. A listener from
     /// `cx.listener` fits.
+    ///
+    /// A frame that also pans with [`Frame::on_zoom`] gives the plain drag to
+    /// the pan. Its listener here acts only on a drag whose `pressed_with`
+    /// has shift, which a pan ignores.
     ///
     /// # Examples
     ///
@@ -110,6 +121,7 @@ impl Frame<'_> {
             let lasso_drag = LassoDrag {
                 lasso: Lasso::new(corners.iter().copied()),
                 ended: drag.ended,
+                pressed_with: drag.pressed_with,
             };
             if drag.ended {
                 corners.clear();
