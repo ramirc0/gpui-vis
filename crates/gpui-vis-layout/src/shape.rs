@@ -3,7 +3,7 @@
 //! Generators take positions, not data. Map each datum through its scales
 //! first, then pass the points here.
 
-mod arc;
+pub(crate) mod arc;
 mod area;
 mod curve;
 mod difference;

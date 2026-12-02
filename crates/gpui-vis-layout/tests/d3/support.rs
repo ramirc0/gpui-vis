@@ -65,14 +65,14 @@ pub fn assert_outline(actual: &BezPath, expected: &str) {
     );
 }
 
-/// Parses path data made of `M`, `L`, `A` and `Z`. `BezPath::from_svg` allows an arc an error of 0.1.
+/// Parses path data made of `M`, `L`, `Q`, `A` and `Z`. `BezPath::from_svg` allows an arc an error of 0.1.
 fn with_fine_arcs(data: &str) -> BezPath {
     let mut path = BezPath::new();
-    let commands = data.split_inclusive(|c: char| c.is_ascii_alphabetic());
+    let commands = data.split_inclusive(|c: char| c.is_ascii_uppercase());
     let mut letter = None;
     for chunk in commands {
         let (numbers, next) = match chunk.char_indices().last() {
-            Some((at, c)) if c.is_ascii_alphabetic() => (&chunk[..at], Some(c)),
+            Some((at, c)) if c.is_ascii_uppercase() => (&chunk[..at], Some(c)),
             _ => (chunk, None),
         };
         let numbers: Vec<f64> = numbers
@@ -84,6 +84,7 @@ fn with_fine_arcs(data: &str) -> BezPath {
             (None, []) => {}
             (Some('M'), &[x, y]) => path.move_to((x, y)),
             (Some('L'), &[x, y]) => path.line_to((x, y)),
+            (Some('Q'), &[cx, cy, x, y]) => path.quad_to((cx, cy), (x, y)),
             (Some('A'), &[rx, ry, turn, large, sweep, x, y]) => {
                 let arc = SvgArc {
                     from: path.current_position().expect("an arc follows a point"),
@@ -94,7 +95,15 @@ fn with_fine_arcs(data: &str) -> BezPath {
                     sweep: sweep != 0.0,
                 };
                 match Arc::from_svg_arc(&arc) {
-                    Some(arc) => path.extend(arc.append_iter(1e-9)),
+                    Some(fine) => {
+                        path.extend(fine.append_iter(1e-9));
+                        // The last cubic ends a rounding error away from the
+                        // point as written. A curve back to the start of the
+                        // path must meet it exactly.
+                        if let Some(PathEl::CurveTo(.., end)) = path.elements_mut().last_mut() {
+                            *end = arc.to;
+                        }
+                    }
                     None => path.line_to(arc.to),
                 }
             }
