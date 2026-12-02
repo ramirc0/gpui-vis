@@ -6,6 +6,7 @@
 mod arc;
 mod area;
 mod curve;
+mod difference;
 mod line;
 mod link;
 mod pie;
@@ -16,6 +17,7 @@ mod symbol;
 
 pub use area::{area, area_between};
 pub use curve::Curve;
+pub use difference::{Difference, difference};
 pub use line::line;
 pub use link::{Link, link};
 pub use pie::{Pie, Slice};
