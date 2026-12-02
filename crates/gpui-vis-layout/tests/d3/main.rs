@@ -10,9 +10,11 @@ mod support;
 
 mod array_bisector;
 mod array_nice;
+mod array_quantile;
 mod array_tick_increment;
 mod array_tick_step;
 mod array_ticks;
+mod array_variance;
 mod chord_chord;
 mod chord_ribbon;
 mod delaunay_delaunay;

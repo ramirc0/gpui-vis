@@ -1,5 +1,7 @@
 //! Scales from numbers to a few discrete values, after d3-scale's `threshold.js`, `quantize.js` and `quantile.js`.
 
+use crate::stats;
+
 /// Maps numbers to discrete values by cutting the number line into intervals.
 ///
 /// The three constructors differ in where the cuts come from: given
@@ -104,24 +106,14 @@ impl<V> Threshold<V> {
         sample: impl IntoIterator<Item = f64>,
         values: impl IntoIterator<Item = V>,
     ) -> Self {
-        let mut sorted: Vec<f64> = sample
-            .into_iter()
-            .filter(|number| !number.is_nan())
-            .collect();
-        sorted.sort_by(f64::total_cmp);
+        let sorted = stats::sorted(sample);
         let values: Vec<V> = values.into_iter().collect();
         let (Some(&low), Some(&high)) = (sorted.first(), sorted.last()) else {
             return Self::cut_at(Vec::new(), values, (f64::NAN, f64::NAN));
         };
         let intervals = values.len() as f64;
         let cuts = (1..values.len())
-            .map(|cut| {
-                // d3-array's `quantileSorted`.
-                let rank = (sorted.len() - 1) as f64 * (cut as f64 / intervals);
-                let below = sorted[rank.floor() as usize];
-                let above = sorted[(rank.floor() as usize + 1).min(sorted.len() - 1)];
-                below + (above - below) * (rank - rank.floor())
-            })
+            .filter_map(|cut| stats::quantile_sorted(&sorted, cut as f64 / intervals))
             .collect();
         Self::cut_at(cuts, values, (low, high))
     }
