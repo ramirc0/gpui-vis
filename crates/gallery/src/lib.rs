@@ -82,6 +82,26 @@ pub fn examples() -> Vec<Example> {
             hover: Some((560.0, 300.0)),
         },
         Example {
+            name: "donut",
+            open: examples::donut::open,
+            hover: Some((560.0, 150.0)),
+        },
+        Example {
+            name: "radial-bars",
+            open: examples::radial_bars::open,
+            hover: None,
+        },
+        Example {
+            name: "glyphs",
+            open: examples::glyphs::open,
+            hover: None,
+        },
+        Example {
+            name: "links",
+            open: examples::links::open,
+            hover: None,
+        },
+        Example {
             name: "legend",
             open: examples::legend::open,
             hover: None,
