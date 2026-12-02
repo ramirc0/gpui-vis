@@ -12,9 +12,9 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Bounds, Canvas, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, SharedString, Style, TextAlign, TextRun, Window, canvas, point,
-    px, relative,
+    AnyElement, App, Bounds, Canvas, DispatchPhase, Element, ElementId, GlobalElementId,
+    InspectorElementId, IntoElement, LayoutId, MouseMoveEvent, Pixels, ScrollEvent, SharedString,
+    Style, TextAlign, TextRun, Window, canvas, point, px, relative,
 };
 
 /// The redraws of a page in the current run of frames.
@@ -28,6 +28,10 @@ pub struct Pace {
     spent: Duration,
     /// When each frame of the run ended and what it cost.
     frames: VecDeque<(Instant, Duration)>,
+    /// The page being timed, for the log.
+    page: &'static str,
+    /// What the user last did with the pointer, for the log: `hover`, `drag` or `wheel`.
+    action: &'static str,
 }
 
 impl Pace {
@@ -35,6 +39,15 @@ impl Pace {
     pub const PAUSE: Duration = Duration::from_millis(250);
     /// How far back the readout looks within a run.
     pub const WINDOW: Duration = Duration::from_secs(1);
+
+    /// Returns an empty record for the page named `page`.
+    pub fn of(page: &'static str) -> Self {
+        Self {
+            page,
+            action: "idle",
+            ..Self::default()
+        }
+    }
 
     /// Adds `time` to the cost of the frame under way.
     pub fn spend(&mut self, time: Duration) {
@@ -210,7 +223,20 @@ impl Element for Timed {
         let mut pace = self.pace.borrow_mut();
         pace.frame_drawn(Instant::now());
         if logs() {
-            eprintln!("redraw {}", pace.latest());
+            eprintln!("redraw {} {} {}", pace.page, pace.action, pace.latest());
+            let moved = self.pace.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, _| {
+                if phase == DispatchPhase::Capture {
+                    let dragging = event.pressed_button.is_some();
+                    moved.borrow_mut().action = if dragging { "drag" } else { "hover" };
+                }
+            });
+            let scrolled = self.pace.clone();
+            window.on_mouse_event(move |_: &ScrollEvent, phase, _, _| {
+                if phase == DispatchPhase::Capture {
+                    scrolled.borrow_mut().action = "wheel";
+                }
+            });
         }
     }
 }

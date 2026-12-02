@@ -23,17 +23,17 @@ impl Gallery {
         let examples = examples();
         let page = (examples[0].open)(cx);
         Self {
+            pace: Rc::new(RefCell::new(Pace::of(examples[0].name))),
             examples,
             selected: 0,
             page,
-            pace: Rc::default(),
         }
     }
 
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
         self.selected = index;
         self.page = (self.examples[index].open)(cx);
-        self.pace.take();
+        self.pace.replace(Pace::of(self.examples[index].name));
         if logs() {
             eprintln!("page {}", self.examples[index].name);
         }
