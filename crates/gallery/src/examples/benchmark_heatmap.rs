@@ -1,18 +1,21 @@
 //! A heatmap of 1,048,576 cells, to show what a redraw costs. Scroll or pinch to zoom, drag to pan.
 //!
-//! The cells are one image. While a zoom or a pan lasts, the page stretches the image it has,
-//! and it makes a sharp one when the view rests.
+//! The cells are one image. A zoom or a pan asks for a new image, which is made off the main
+//! thread. Until it is there, the page stretches the last one over an image of all the cells.
 
 use std::{cell::RefCell, rc::Rc};
 
-use gpui::{AnyView, App, AppContext, Context, IntoElement, Render, Task, Window};
+use gpui::{AnyView, App, AppContext, Context, IntoElement, Render, Window};
 use gpui_vis::{
-    Margin, Raster, Rect, Stroke, axis, chart, palette, raster::Cells, scale, zoom::Transform,
+    Margin, Raster, Rect, Stroke, axis, chart, palette,
+    raster::{Cells, Painting, bgra},
+    scale,
+    zoom::Transform,
 };
 
 use crate::{
     data::rippled_surface,
-    zooming::{after_rest, carried},
+    zooming::{Refining, View, bare, carried},
 };
 
 const MARGIN: Margin = Margin {
@@ -29,84 +32,127 @@ struct BenchmarkHeatmapExample {
     values: Rc<[f32]>,
     cells: Cells,
     zoom: Transform,
-    /// Whether the view has held still since the zoom last changed.
-    rested: bool,
-    rest: Option<Task<()>>,
-    /// The image, with the zoom and the plot size it was made for.
-    drawn: Rc<RefCell<Option<Drawn>>>,
+    refining: Refining<Built>,
+    /// The image as last drawn, with the view it was made for.
+    drawn: Rc<RefCell<Option<(View, Raster)>>>,
+    /// An image of all the cells, for the parts of the plot that the last image does not reach.
+    whole: Rc<RefCell<Option<Raster>>>,
 }
 
-type Drawn = ((Transform, (f64, f64)), Raster);
+/// The view an image was made for and its pixels. It is made on any thread.
+type Built = (View, Painting);
 
 /// Opens the page.
 pub fn open(cx: &mut App) -> AnyView {
     let values = rippled_surface(SIDE);
-    let colors = values.iter().map(|value| palette::magma(f64::from(*value)));
+    let colors = values
+        .iter()
+        .map(|value| bgra(palette::magma(f64::from(*value))));
     let example = BenchmarkHeatmapExample {
         cells: Cells::new(SIDE, colors),
         values,
         zoom: Transform::IDENTITY,
-        rested: true,
-        rest: None,
+        refining: Refining::default(),
         drawn: Rc::default(),
+        whole: Rc::default(),
     };
     cx.new(|_| example).into()
+}
+
+/// Returns the x and y scales of a plot of `size` under `zoom`.
+fn scales(zoom: Transform, size: (f64, f64)) -> (scale::Linear, scale::Linear) {
+    let (side, across, down) = (SIDE as f64, (0.0, size.0), (size.1, 0.0));
+    let (left, right) = zoom.rescale_x(&scale::Linear::new([0.0, side], across));
+    let (bottom, top) = zoom.rescale_y(&scale::Linear::new([0.0, side], down));
+    (
+        scale::Linear::new([left, right], across),
+        scale::Linear::new([bottom, top], down),
+    )
+}
+
+/// Returns the pixels of `cells` as `view` shows them.
+fn painted(cells: &Cells, view: View) -> Built {
+    let (x, y) = scales(view.zoom, view.size);
+    let side = SIDE as f64;
+    let over = Rect::new(x.at(0.0), y.at(side), x.at(side), y.at(0.0));
+    let over = over.scale_from_origin(view.scale_factor);
+    let (columns, rows) = (view.pixels(view.size.0), view.pixels(view.size.1));
+    (view, cells.painted(columns, rows, over))
 }
 
 impl Render for BenchmarkHeatmapExample {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (values, cells, zoom) = (self.values.clone(), self.cells.clone(), self.zoom);
-        let (rested, drawn) = (self.rested, self.drawn.clone());
+        let shown = self.drawn.borrow().as_ref().map(|(view, _)| *view);
+        if let Some(view) = self.refining.view(zoom) {
+            let cells = cells.clone();
+            let build = move || painted(&cells, view);
+            self.refining
+                .aim(view, shown, cx, |page| &mut page.refining, build);
+        }
+        let (seen, built) = (self.refining.seen(), self.refining.built());
+        let (drawn, whole) = (self.drawn.clone(), self.whole.clone());
         let on_zoom = cx.listener(|this, next: &Transform, _, cx| {
             if (0.5..=400.0).contains(&next.scale) {
                 this.zoom = *next;
-                this.rested = false;
-                this.rest = Some(after_rest(cx, |this: &mut Self| this.rested = true));
                 cx.notify();
             }
         });
         chart(move |frame| {
             let mut plot = frame.inset(MARGIN);
-            let side = SIDE as f64;
-            let whole_x = scale::Linear::new([0.0, side], plot.x_range());
-            let whole_y = scale::Linear::new([0.0, side], plot.y_range());
-            let (left, right) = zoom.rescale_x(&whole_x);
-            let (bottom, top) = zoom.rescale_y(&whole_y);
-            let x = scale::Linear::new([left, right], plot.x_range());
-            let y = scale::Linear::new([bottom, top], plot.y_range());
-            let size = (plot.width(), plot.height());
+            let (side, size) = (SIDE as f64, (plot.width(), plot.height()));
+            let view = View {
+                zoom,
+                size,
+                scale_factor: plot.scale_factor(),
+            };
+            seen.set(Some((size, view.scale_factor)));
+            let (x, y) = scales(zoom, size);
 
-            let kept = drawn
-                .borrow()
-                .clone()
-                .filter(|(made_for, _)| made_for.1 == size);
-            let mut inside = plot.clipped();
-            match kept {
-                Some(((made, _), raster)) if made != zoom && !rested => {
-                    inside.draw(raster.stretched_over(carried(made, zoom, size)));
+            // The first frame has nothing to stretch, so it waits for its image.
+            let first = || drawn.borrow().is_none().then(|| painted(&cells, view));
+            if let Some((view, painting)) = built.take().or_else(first) {
+                let raster = plot.rasterized(painting);
+                if view.zoom == Transform::IDENTITY {
+                    whole.replace(Some(raster.clone()));
                 }
-                Some(((made, _), raster)) if made == zoom => inside.draw(&raster),
-                _ => {
-                    let over = Rect::new(x.at(0.0), y.at(side), x.at(side), y.at(0.0));
-                    let raster = inside.rasterized_cells(&cells, over);
-                    inside.draw(&raster);
-                    drawn.replace(Some(((zoom, size), raster)));
+                drawn.replace(Some((view, raster)));
+            }
+            let Some((made, raster)) = drawn.borrow().clone() else {
+                return;
+            };
+            if made == view {
+                plot.draw(&raster);
+            } else {
+                let covered = carried(made.zoom, zoom, size);
+                if let Some(whole) = whole.borrow().as_ref() {
+                    let all = carried(Transform::IDENTITY, zoom, size);
+                    for strip in bare(size, covered) {
+                        let margin = Margin {
+                            top: strip.y0,
+                            right: size.0 - strip.x1,
+                            bottom: size.1 - strip.y1,
+                            left: strip.x0,
+                        };
+                        let mut part = plot.inset(margin);
+                        part.clipped()
+                            .draw(whole.stretched_over(all - strip.origin().to_vec2()));
+                    }
                 }
+                plot.clipped().draw(raster.stretched_over(covered));
             }
             plot.draw(axis::bottom(&x).title("Column"));
             plot.draw(axis::left(&y).title("Row"));
 
-            let hovered = plot.pointer().filter(|_| rested).and_then(|pointer| {
+            let hovered = plot.pointer().filter(|_| made == view).and_then(|pointer| {
                 let (column, row) = (x.invert(pointer.x).floor(), y.invert(pointer.y).floor());
                 let inside = (0.0..side).contains(&column) && (0.0..side).contains(&row);
                 inside.then_some((column, row))
             });
             if let Some((column, row)) = hovered {
                 let cell = Rect::new(x.at(column), y.at(row + 1.0), x.at(column + 1.0), y.at(row));
-                plot.clipped().stroke(
-                    cell.inflate(1.0, 1.0),
-                    Stroke::new(gpui::white()).width(2.0),
-                );
+                let outline = Stroke::new(gpui::white()).width(2.0);
+                plot.clipped().stroke(cell.inflate(1.0, 1.0), outline);
                 let value = values[(SIDE - 1 - row as usize) * SIDE + column as usize];
                 let at = (cell.center().x, cell.y0);
                 plot.tooltip(at, format!("column {column}  row {row}  {value:.3}"));
