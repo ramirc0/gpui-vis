@@ -310,6 +310,29 @@ mod tests {
     }
 
     #[test]
+    fn a_lasso_of_few_corners_agrees_with_a_test_of_every_edge() {
+        let mut random = Lcg::new(11);
+        let corners = [
+            (1.5, 7.4),
+            (5.3, 7.9),
+            (8.1, 4.2),
+            (5.5, 0.8),
+            (1.2, 2.2),
+            (0.2, 5.4),
+        ]
+        .map(Point::from);
+        let lasso = Lasso::new(corners);
+        for _ in 0..50_000 {
+            let point = Point::new(-4.0 + 16.0 * random.next(), -1.0 + 12.0 * random.next());
+            assert_eq!(
+                lasso.contains(point),
+                inside_by_every_edge(&corners, point),
+                "{point:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_points_inside_come_from_the_grid_in_order() {
         let mut random = Lcg::new(3);
         let points: Vec<Point> = (0..5000)
