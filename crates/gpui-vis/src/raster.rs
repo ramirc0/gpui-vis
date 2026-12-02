@@ -7,7 +7,7 @@
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use gpui::{App, Global, Hsla, RenderImage, Rgba};
-pub use gpui_vis_layout::raster::{Aggregate, Cells, Coverage, Painting, Ramp};
+pub use gpui_vis_layout::raster::{Aggregate, Cells, Coverage, Dots, Painting, Ramp};
 use image::{Frame as ImageFrame, RgbaImage};
 use kurbo::{Rect, Size};
 

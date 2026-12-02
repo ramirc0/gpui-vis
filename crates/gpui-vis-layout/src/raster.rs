@@ -96,7 +96,8 @@ impl Coverage {
     /// ```
     pub fn reset(&mut self, columns: usize, rows: usize) {
         (self.columns, self.rows) = (columns, rows);
-        self.cells.clear();
+        self.cells.truncate(columns * rows);
+        clear(&mut self.cells);
         self.cells.resize(columns * rows, 0.0);
     }
 
@@ -184,7 +185,8 @@ impl Coverage {
             for (pixels, cells) in parts {
                 let mut color = move || {
                     for (pixel, discs) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(cells) {
-                        let step = (discs * STEPS_PER_DISC).round() as usize;
+                        // `f32::round` is a library call on plain x86-64.
+                        let step = (discs * STEPS_PER_DISC + 0.5) as usize;
                         *pixel = [color[0], color[1], color[2], opacities[step.min(deepest)]];
                     }
                 };
@@ -224,20 +226,59 @@ impl Coverage {
     /// assert_eq!(row(0), [0.0; 5]);
     /// ```
     pub fn add_discs(&mut self, centers: impl IntoIterator<Item = impl Into<Point>>, radius: f64) {
-        if !(radius > 0.0 && radius.is_finite()) || self.cells.is_empty() {
+        let Some(placing) = Placing::of(self.columns, self.rows, radius) else {
             return;
-        }
-        let reach = radius.ceil() as isize;
-        let shares = shares(radius, reach);
+        };
         let centers = centers.into_iter().map(|center| (center.into(), ()));
-        let kept = std::mem::take(&mut self.corners);
-        let bands = Bands::sorted(self.columns, self.rows, reach, centers, kept);
-        bands.paint(&mut self.cells, 1, |cells, first_share, ()| {
-            for (cell, share) in cells.iter_mut().zip(&shares[first_share..]) {
-                *cell += share;
-            }
-        });
+        let bands = Bands::sorted(placing, centers, std::mem::take(&mut self.corners));
+        self.add(placing, radius, &bands);
         self.corners = bands.stamps;
+    }
+
+    /// Adds a disc of `radius` cells for each of `dots`, where `over` is the part of their plane that the grid spans.
+    ///
+    /// The point `(over.x0, over.y0)` lies at the grid's top left corner and
+    /// `(over.x1, over.y1)` at its bottom right one. For a y axis that
+    /// points up, `over.y0` is the greater. The result is that of
+    /// [`Coverage::add_discs`] for the same centers. This one takes a
+    /// fraction of the time when the dots are many, see [`Dots`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::{
+    ///     kurbo::Rect,
+    ///     raster::{Coverage, Dots},
+    /// };
+    ///
+    /// let dots = Dots::new([(15.0, 15.0), (15.0, 15.0), (35.0, 25.0)].map(|point| (point, ())));
+    /// let mut coverage = Coverage::new(4, 3);
+    /// // Ten units to a cell, with y pointing up.
+    /// coverage.add_dots(&dots, Rect::new(0.0, 30.0, 40.0, 0.0), 1.0);
+    /// assert_eq!(coverage.cells()[4 + 1], 2.0);
+    /// assert_eq!(coverage.cells()[3], 1.0);
+    /// ```
+    pub fn add_dots(&mut self, dots: &Dots<()>, over: Rect, radius: f64) {
+        let Some(placing) = Placing::of(self.columns, self.rows, radius) else {
+            return;
+        };
+        self.add(placing, radius, &Placed::new(dots, placing, over));
+    }
+
+    /// Adds the discs of `stamps`.
+    fn add(&mut self, placing: Placing, radius: f64, stamps: &impl Stamps<()>) {
+        let shares = shares(radius, placing.reach);
+        let side = placing.side();
+        placing.paint(
+            stamps,
+            &mut self.cells,
+            1,
+            |cells, stamp_row, column, ()| {
+                for (cell, share) in cells.iter_mut().zip(&shares[stamp_row * side + column..]) {
+                    *cell += share;
+                }
+            },
+        );
     }
 }
 
@@ -352,9 +393,49 @@ impl Painting {
         discs: impl IntoIterator<Item = (impl Into<Point>, [u8; 4])>,
         radius: f64,
     ) {
-        if !(radius > 0.0 && radius.is_finite()) || self.pixels.is_empty() {
+        let Some(placing) = Placing::of(self.columns, self.rows, radius) else {
             return;
-        }
+        };
+        let discs = discs
+            .into_iter()
+            .map(|(center, color)| (center.into(), color));
+        self.add(placing, radius, &Bands::sorted(placing, discs, Vec::new()));
+    }
+
+    /// Paints a disc of `radius` pixels for each of `dots`, where `over` is the part of their plane that the painting spans.
+    ///
+    /// The point `(over.x0, over.y0)` lies at the painting's top left corner
+    /// and `(over.x1, over.y1)` at its bottom right one. For a y axis that
+    /// points up, `over.y0` is the greater. The discs are painted in the
+    /// order of [`Dots`], from the least y to the greatest, as
+    /// [`Painting::add_discs`] would paint them. This one takes a fraction
+    /// of the time when the dots are many.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::{
+    ///     kurbo::Rect,
+    ///     raster::{Dots, Painting},
+    /// };
+    ///
+    /// let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+    /// let dots = Dots::new([((5.0, 5.0), red), ((35.0, 5.0), blue)]);
+    /// let mut painting = Painting::new(4, 1);
+    /// painting.add_dots(&dots, Rect::new(0.0, 10.0, 40.0, 0.0), 0.75);
+    /// let pixels = painting.into_pixels();
+    /// assert_eq!(pixels[..4], red);
+    /// assert_eq!(pixels[12..], blue);
+    /// ```
+    pub fn add_dots(&mut self, dots: &Dots<[u8; 4]>, over: Rect, radius: f64) {
+        let Some(placing) = Placing::of(self.columns, self.rows, radius) else {
+            return;
+        };
+        self.add(placing, radius, &Placed::new(dots, placing, over));
+    }
+
+    /// Paints the discs of `stamps`.
+    fn add(&mut self, placing: Placing, radius: f64, stamps: &impl Stamps<[u8; 4]>) {
         if !self.scaled {
             for pixel in self.pixels.as_chunks_mut::<4>().0 {
                 let opacity = u32::from(pixel[3]);
@@ -368,40 +449,53 @@ impl Painting {
             }
             self.scaled = true;
         }
-        let reach = radius.ceil() as isize;
         // In 256ths, so that a pixel inside the disc takes the color as it is.
-        let shares: Vec<u32> = shares(radius, reach)
+        let shares: Vec<u32> = shares(radius, placing.reach)
             .into_iter()
             .map(|share| (share * 256.0) as u32)
             .collect();
-        let discs = discs
-            .into_iter()
-            .map(|(center, color)| (center.into(), color));
-        let bands = Bands::sorted(self.columns, self.rows, reach, discs, Vec::new());
-        bands.paint(&mut self.pixels, 4, |pixels, first_share, color| {
+        // Per row of each stamp, the cells that lie wholly under the disc. An opaque
+        // disc fills them as one run, which costs a fraction of mixing them one by one.
+        let side = placing.side();
+        let wholly_under = |row: &[u32]| {
+            let first = row.iter().position(|share| *share == 256).unwrap_or(side);
+            let last = row.iter().rposition(|share| *share == 256);
+            (first, last.map_or(first, |last| last + 1))
+        };
+        let runs: Vec<(usize, usize)> = shares.chunks(side).map(wholly_under).collect();
+        let paint = |pixels: &mut [u8], stamp_row: usize, column: usize, color: [u8; 4]| {
             let opacity = (u32::from(color[3]) * 256 + 127) / 255;
-            let pixels = pixels.as_chunks_mut::<4>().0.iter_mut();
-            for (pixel, share) in pixels.zip(&shares[first_share..]) {
-                let over = (share * opacity) >> 8;
-                // Most pixels of a stamp lie outside the disc or, for an opaque color, wholly under it.
-                if over == 0 {
-                    continue;
+            let pixels = pixels.as_chunks_mut::<4>().0;
+            let shares = &shares[stamp_row * side + column..][..pixels.len()];
+            // Two channels to a number, each with eight bits of room, so two products mix all four.
+            const PAIR: u32 = 0x00ff_00ff;
+            let above = u32::from_le_bytes([color[0], color[1], color[2], 255]);
+            let (above_even, above_odd) = (above & PAIR, (above >> 8) & PAIR);
+            let mix_in = |pixels: &mut [[u8; 4]], shares: &[u32]| {
+                for (pixel, share) in pixels.iter_mut().zip(shares) {
+                    let over = (share * opacity) >> 8;
+                    if over == 0 {
+                        continue;
+                    }
+                    let below = u32::from_le_bytes(*pixel);
+                    let (below_even, below_odd) = (below & PAIR, (below >> 8) & PAIR);
+                    let even = ((above_even * over + below_even * (256 - over)) >> 8) & PAIR;
+                    let odd = ((above_odd * over + below_odd * (256 - over)) >> 8) & PAIR;
+                    *pixel = (even | odd << 8).to_le_bytes();
                 }
-                if over == 256 {
-                    *pixel = [color[0], color[1], color[2], 255];
-                    continue;
-                }
-                let mix = |above: u8, below: u8| {
-                    ((u32::from(above) * over + u32::from(below) * (256 - over)) >> 8) as u8
-                };
-                *pixel = [
-                    mix(color[0], pixel[0]),
-                    mix(color[1], pixel[1]),
-                    mix(color[2], pixel[2]),
-                    mix(255, pixel[3]),
-                ];
+            };
+            if opacity < 256 {
+                mix_in(pixels, shares);
+                return;
             }
-        });
+            let run = runs[stamp_row];
+            let within = |in_stamp: usize| in_stamp.saturating_sub(column).min(pixels.len());
+            let (first, last) = (within(run.0), within(run.1));
+            mix_in(&mut pixels[..first], &shares[..first]);
+            pixels[first..last].fill([color[0], color[1], color[2], 255]);
+            mix_in(&mut pixels[last..], &shares[last..]);
+        };
+        placing.paint(stamps, &mut self.pixels, 4, paint);
     }
 
     /// Returns the painting with its last step done, so that [`Painting::into_pixels`] costs nothing.
@@ -889,15 +983,24 @@ fn touched(pixels: usize, start: f64, length: f64, count: usize) -> Vec<Range<us
 /// view are few and paint on one thread, so the faults are taken here.
 fn zeros<T: Copy + Default + Send>(length: usize) -> Vec<T> {
     let mut zeros = vec![T::default(); length];
-    let per_thread = pixels_per_thread(length);
-    if per_thread < length {
-        thread::scope(|scope| {
-            for part in zeros.chunks_mut(per_thread) {
-                scope.spawn(|| part.fill(T::default()));
-            }
-        });
+    if pixels_per_thread(length) < length {
+        clear(&mut zeros);
     }
     zeros
+}
+
+/// Sets every value to zero, on several threads when they are many.
+fn clear<T: Copy + Default + Send>(values: &mut [T]) {
+    let per_thread = pixels_per_thread(values.len());
+    if per_thread >= values.len() {
+        values.fill(T::default());
+        return;
+    }
+    thread::scope(|scope| {
+        for part in values.chunks_mut(per_thread) {
+            scope.spawn(|| part.fill(T::default()));
+        }
+    });
 }
 
 /// Returns how many of `pixels` pixels each thread colors: all of them when they are few.
@@ -915,121 +1018,338 @@ fn threads() -> usize {
     cores.saturating_sub(SPARE_CORES).clamp(1, MOST_THREADS)
 }
 
-/// The stamps of one call, with the bands of rows that threads paint apart.
+/// Discs to paint, as stamps, with the bands of rows that threads paint apart.
 ///
 /// A stamp is the square of cells about a disc. It is kept as its top left
 /// cell and what the disc carries, such as a color.
-struct Bands<T> {
-    columns: usize,
-    /// The number of cells along a side of a stamp.
-    side: usize,
-    /// In the order the discs came.
-    stamps: Vec<Stamp<T>>,
-    /// The first row of each band, then the number of rows. Discs gather in
-    /// a few rows when the data is clustered, so a band is cut where it
-    /// holds its share of the discs, not its share of the rows.
-    edges: Vec<usize>,
+trait Stamps<T>: Sync {
+    /// Returns the first row of each band, then the number of rows.
+    ///
+    /// Discs gather in a few rows when the data is clustered, so a band is
+    /// cut where it holds its share of the discs, not its share of the rows.
+    fn edges(&self) -> &[usize];
+
+    /// Returns the stamps to paint in the rows from `first` up to `last`, in the order of their discs.
+    ///
+    /// It may return stamps that touch none of these rows.
+    fn between(&self, first: usize, last: usize) -> impl Iterator<Item = Stamp<T>>;
 }
 
-impl<T: Copy + Sync> Bands<T> {
-    /// Collects the stamps of `discs` that touch a grid of `columns` by `rows` cells.
+/// Where the stamps of discs fall in a grid.
+#[derive(Clone, Copy)]
+struct Placing {
+    columns: usize,
+    rows: usize,
+    /// How many cells a stamp reaches to each side of its center's cell.
+    reach: isize,
+}
+
+impl Placing {
+    /// Returns the placing of discs of `radius` cells, or `None` when such discs paint nothing.
+    fn of(columns: usize, rows: usize, radius: f64) -> Option<Self> {
+        let paints = radius > 0.0 && radius.is_finite() && columns * rows > 0;
+        paints.then(|| Self {
+            columns,
+            rows,
+            reach: radius.ceil() as isize,
+        })
+    }
+
+    /// Returns the number of cells along a side of a stamp.
+    fn side(self) -> usize {
+        (2 * self.reach + 1) as usize
+    }
+
+    /// Returns the left and top cells of the stamp of a disc and the place of its center in its cell.
     ///
-    /// A center moves to the nearest quarter of a cell, and its stamp reaches
-    /// `reach` cells to each side of its cell. `stamps` is reused for its memory.
-    fn sorted(
-        columns: usize,
-        rows: usize,
-        reach: isize,
-        discs: impl Iterator<Item = (Point, T)>,
-        mut stamps: Vec<Stamp<T>>,
-    ) -> Self {
-        stamps.clear();
-        stamps.reserve(discs.size_hint().0);
-        let mut discs_in_row = vec![0usize; rows];
+    /// The center moves to the nearest quarter of a cell. Returns `None` for
+    /// a disc that cannot touch the grid, or whose center is not finite.
+    fn stamp(self, center: Point) -> Option<(i32, i32, u8)> {
+        let reach = self.reach;
         // Moved by the reach, a center that can touch the grid is not negative,
         // so cutting off a fraction is the floor. `f64::floor` is a call on x86-64.
         let (moved, span) = (reach as f64, (2 * reach) as f64);
         let steps = STEPS_PER_CELL as f64;
-        let (across, down) = (columns as f64 + span, rows as f64 + span);
-        for (center, carried) in discs {
-            let (x, y) = (center.x + moved, center.y + moved);
-            if !(x >= 0.0 && x < across && y >= 0.0 && y < down) {
-                continue;
-            }
-            // The center, to the nearest step of a cell: the cell and the step inside it.
-            let (x, y) = ((x * steps + 0.5) as isize, (y * steps + 0.5) as isize);
-            let step = (y % STEPS_PER_CELL) * STEPS_PER_CELL + x % STEPS_PER_CELL;
-            let (left, top) = (
-                x / STEPS_PER_CELL - 2 * reach,
-                y / STEPS_PER_CELL - 2 * reach,
-            );
-            discs_in_row[(top + reach).clamp(0, rows as isize - 1) as usize] += 1;
-            stamps.push((left as i32, top as i32, step as u8, carried));
+        let (across, down) = (self.columns as f64 + span, self.rows as f64 + span);
+        let (x, y) = (center.x + moved, center.y + moved);
+        if !(x >= 0.0 && x < across && y >= 0.0 && y < down) {
+            return None;
         }
-        let bands = if stamps.len() < DISCS_PER_THREAD {
+        // The center, to the nearest step of a cell: the cell and the step inside it.
+        let (x, y) = ((x * steps + 0.5) as isize, (y * steps + 0.5) as isize);
+        let step = (y % STEPS_PER_CELL) * STEPS_PER_CELL + x % STEPS_PER_CELL;
+        let (left, top) = (
+            x / STEPS_PER_CELL - 2 * reach,
+            y / STEPS_PER_CELL - 2 * reach,
+        );
+        Some((left as i32, top as i32, step as u8))
+    }
+
+    /// Returns band edges for discs that are `discs` many, where `row_of` gives the row of the disc at a rank.
+    ///
+    /// Without enough discs for more than one thread, the grid is one band.
+    fn edges(self, discs: usize, row_of: impl Fn(usize) -> usize) -> Vec<usize> {
+        let bands = if discs < DISCS_PER_THREAD {
             1
         } else {
             threads()
         };
-        let mut edges = vec![0];
-        let mut discs_above = 0;
-        for (row, discs) in discs_in_row.iter().enumerate() {
-            discs_above += discs;
-            let due = discs_above * bands >= edges.len() * stamps.len();
-            if due && edges.len() < bands && row + 1 < rows {
-                edges.push(row + 1);
-            }
-        }
-        edges.push(rows);
-        Self {
-            columns,
-            side: (2 * reach + 1) as usize,
-            stamps,
-            edges,
-        }
+        let mut edges: Vec<usize> = (1..bands)
+            .map(|band| row_of(discs * band / bands).min(self.rows))
+            .collect();
+        edges.extend([0, self.rows]);
+        edges.sort_unstable();
+        edges.dedup();
+        edges
     }
 
     /// Calls `paint` for each row of each stamp that lies in the grid.
     ///
     /// `cells` holds the grid row by row, `per_cell` values for each cell.
-    /// `paint` gets the values of the cells the row covers, the index of the
-    /// row's first share in what [`shares`] returns, and what the disc carries.
-    /// Each band has a thread, which reads every stamp and paints the rows in its band.
-    fn paint<C: Send>(
-        &self,
+    /// `paint` gets the values of the cells the row covers, the row's number
+    /// among the rows of what [`shares`] returns, the column of the stamp
+    /// that the first cell lies in, and what the disc carries. Each band has
+    /// a thread, which paints the rows in its band.
+    fn paint<C: Send, T: Copy>(
+        self,
+        stamps: &impl Stamps<T>,
         mut cells: &mut [C],
         per_cell: usize,
-        paint: impl Fn(&mut [C], usize, T) + Sync,
+        paint: impl Fn(&mut [C], usize, usize, T) + Sync,
     ) {
-        let (columns, side) = (self.columns as isize, self.side as isize);
+        let (columns, side) = (self.columns as isize, self.side() as isize);
         let row_length = per_cell * self.columns;
+        let edges = stamps.edges();
         thread::scope(|scope| {
             let paint = &paint;
-            for rows in self.edges.windows(2) {
+            for rows in edges.windows(2) {
                 let (band, below) =
                     std::mem::take(&mut cells).split_at_mut((rows[1] - rows[0]) * row_length);
                 cells = below;
                 let (first_row, last_row) = (rows[0] as isize, rows[1] as isize);
                 let mut paint_band = move || {
-                    for &(left, top, step, carried) in &self.stamps {
+                    for (left, top, step, carried) in stamps.between(rows[0], rows[1]) {
                         let (left, top) = (left as isize, top as isize);
                         let (first, last) = (left.max(0), (left + side).min(columns));
                         for row in top.max(first_row)..(top + side).min(last_row) {
                             let start = (row - first_row) as usize * row_length;
                             let covered = per_cell * first as usize..per_cell * last as usize;
-                            let in_stamp = ((row - top) * side + first - left) as usize;
-                            let first_share = step as usize * (side * side) as usize + in_stamp;
-                            paint(&mut band[start..][covered], first_share, carried);
+                            let stamp_row = step as usize * side as usize + (row - top) as usize;
+                            let column = (first - left) as usize;
+                            paint(&mut band[start..][covered], stamp_row, column, carried);
                         }
                     }
                 };
-                if self.edges.len() == 2 {
+                if edges.len() == 2 {
                     paint_band();
                 } else {
                     scope.spawn(paint_band);
                 }
             }
         });
+    }
+}
+
+/// The stamps of discs that came in any order, kept as a list. Each band's thread reads all of it.
+struct Bands<T> {
+    /// In the order the discs came.
+    stamps: Vec<Stamp<T>>,
+    edges: Vec<usize>,
+}
+
+impl<T> Bands<T> {
+    /// Collects the stamps of `discs`. `stamps` is reused for its memory.
+    fn sorted(
+        placing: Placing,
+        discs: impl Iterator<Item = (Point, T)>,
+        mut stamps: Vec<Stamp<T>>,
+    ) -> Self {
+        stamps.clear();
+        stamps.reserve(discs.size_hint().0);
+        let mut discs_in_row = vec![0usize; placing.rows];
+        for (center, carried) in discs {
+            if let Some((left, top, step)) = placing.stamp(center) {
+                let middle = top as isize + placing.reach;
+                discs_in_row[middle.clamp(0, placing.rows as isize - 1) as usize] += 1;
+                stamps.push((left, top, step, carried));
+            }
+        }
+        // The row below which a given number of discs lie.
+        let mut discs_above = discs_in_row;
+        let mut total = 0;
+        for in_row in &mut discs_above {
+            total += *in_row;
+            *in_row = total;
+        }
+        let row_of = |rank: usize| discs_above.partition_point(|above| *above <= rank);
+        let edges = placing.edges(stamps.len(), row_of);
+        Self { stamps, edges }
+    }
+}
+
+impl<T: Copy + Sync> Stamps<T> for Bands<T> {
+    fn edges(&self) -> &[usize] {
+        &self.edges
+    }
+
+    fn between(&self, _: usize, _: usize) -> impl Iterator<Item = Stamp<T>> {
+        self.stamps.iter().copied()
+    }
+}
+
+/// Points sorted by y, each with what its dot carries, such as a color.
+///
+/// A chart with a million dots paints them again for each view. Painting
+/// takes threads, and each thread needs the dots of its own rows. A view
+/// keeps the order of the y values, so sorted points give each thread its
+/// dots as one run, found by a search. Dots in any order would have to be
+/// sorted into rows for every view.
+///
+/// [`Coverage::add_dots`] and [`Painting::add_dots`] paint them. A point
+/// that is not finite is left out.
+///
+/// # Examples
+///
+/// ```
+/// use gpui_vis_layout::raster::Dots;
+///
+/// let dots = Dots::new([((1.0, 9.0), 'a'), ((2.0, 3.0), 'b'), ((f64::NAN, 0.0), 'c')]);
+/// assert_eq!(dots.len(), 2);
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dots<T> {
+    xs: Vec<f64>,
+    /// Ascending.
+    ys: Vec<f64>,
+    carried: Vec<T>,
+}
+
+impl<T> Dots<T> {
+    /// Returns the dots at `points`, sorted by y. Points with the same y keep their order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::Dots;
+    ///
+    /// let plain = Dots::new([(4.0, 2.0), (1.0, 5.0)].map(|point| (point, ())));
+    /// assert_eq!(plain.len(), 2);
+    /// ```
+    pub fn new(points: impl IntoIterator<Item = (impl Into<Point>, T)>) -> Self {
+        let mut dots: Vec<(Point, T)> = points
+            .into_iter()
+            .map(|(point, carried)| (point.into(), carried))
+            .filter(|(point, _)| point.is_finite())
+            .collect();
+        dots.sort_by(|(first, _), (second, _)| first.y.total_cmp(&second.y));
+        let (mut xs, mut ys) = (
+            Vec::with_capacity(dots.len()),
+            Vec::with_capacity(dots.len()),
+        );
+        let mut carried = Vec::with_capacity(dots.len());
+        for (point, with) in dots {
+            xs.push(point.x);
+            ys.push(point.y);
+            carried.push(with);
+        }
+        Self { xs, ys, carried }
+    }
+
+    /// Returns the number of dots.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::Dots;
+    ///
+    /// assert_eq!(Dots::new([((0.0, 0.0), ())]).len(), 1);
+    /// ```
+    pub fn len(&self) -> usize {
+        self.ys.len()
+    }
+
+    /// Returns whether there is no dot.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::Dots;
+    ///
+    /// assert!(Dots::new([((f64::INFINITY, 0.0), ())]).is_empty());
+    /// ```
+    pub fn is_empty(&self) -> bool {
+        self.ys.is_empty()
+    }
+}
+
+/// Dots as they fall in a grid that spans a part of their plane.
+struct Placed<'a, T> {
+    dots: &'a Dots<T>,
+    placing: Placing,
+    /// The point of the plane at the grid's top left corner.
+    origin: Point,
+    /// The cells per unit of the plane, across and down. Negative where the axis runs against the grid.
+    per_unit: (f64, f64),
+    edges: Vec<usize>,
+}
+
+impl<'a, T> Placed<'a, T> {
+    fn new(dots: &'a Dots<T>, placing: Placing, over: Rect) -> Self {
+        let per_unit = (
+            placing.columns as f64 / (over.x1 - over.x0),
+            placing.rows as f64 / (over.y1 - over.y0),
+        );
+        let mut placed = Self {
+            dots,
+            placing,
+            origin: over.origin(),
+            per_unit,
+            edges: Vec::new(),
+        };
+        let within = placed.near_rows(0, placing.rows);
+        let row_of = |rank: usize| placed.row(dots.ys[within.start + rank]).max(0.0) as usize;
+        placed.edges = placing.edges(within.len(), row_of);
+        placed
+    }
+
+    /// Returns the row that `y` falls in, as a number with a fraction.
+    fn row(&self, y: f64) -> f64 {
+        (y - self.origin.y) * self.per_unit.1
+    }
+
+    /// Returns the ranks of the dots whose stamps may touch the rows from `first` up to `last`.
+    fn near_rows(&self, first: usize, last: usize) -> Range<usize> {
+        // One more than the reach, for the move to a quarter of a cell.
+        let slack = (self.placing.reach + 1) as f64;
+        let (least, most) = (first as f64 - slack, last as f64 + slack);
+        let ys = &self.dots.ys;
+        if self.per_unit.1 > 0.0 {
+            let start = ys.partition_point(|y| self.row(*y) < least);
+            start..ys.partition_point(|y| self.row(*y) <= most)
+        } else if self.per_unit.1 < 0.0 {
+            let start = ys.partition_point(|y| self.row(*y) > most);
+            start..ys.partition_point(|y| self.row(*y) >= least)
+        } else {
+            0..0
+        }
+    }
+}
+
+impl<T: Copy + Sync> Stamps<T> for Placed<'_, T> {
+    fn edges(&self) -> &[usize] {
+        &self.edges
+    }
+
+    fn between(&self, first: usize, last: usize) -> impl Iterator<Item = Stamp<T>> {
+        let dots = self.dots;
+        self.near_rows(first, last).filter_map(move |rank| {
+            let center = Point::new(
+                (dots.xs[rank] - self.origin.x) * self.per_unit.0,
+                self.row(dots.ys[rank]),
+            );
+            let (left, top, step) = self.placing.stamp(center)?;
+            Some((left, top, step, dots.carried[rank]))
+        })
     }
 }
 
@@ -1156,6 +1476,90 @@ mod tests {
         }
         assert_eq!(threaded, alone);
         assert!(total(&threaded) > 0.0);
+    }
+
+    /// Clustered points, more than one thread's worth, and a part of their plane to look at.
+    fn clustered() -> Vec<Point> {
+        let point = |step: usize| {
+            let (across, up) = ((step * 7919 % 1000) as f64, (step * 104_729 % 1000) as f64);
+            // Squared, so that the points crowd toward one corner.
+            Point::new(across * across / 4000.0 - 20.0, up * up / 5000.0 + 3.0)
+        };
+        (0..3 * DISCS_PER_THREAD).map(point).collect()
+    }
+
+    #[test]
+    fn dots_add_what_their_discs_add_whichever_way_the_axes_run() {
+        let points = clustered();
+        let views = [
+            Rect::new(-20.0, 203.0, 230.0, 3.0),
+            Rect::new(10.0, 60.0, 90.0, 20.0),
+            Rect::new(10.0, 20.0, 90.0, 60.0),
+            Rect::new(90.0, 20.0, 10.0, 60.0),
+        ];
+        let dots = Dots::new(points.iter().map(|point| (*point, ())));
+        let mut sorted = points.clone();
+        sorted.sort_by(|first, second| first.y.total_cmp(&second.y));
+        for over in views {
+            let center = |point: &Point| {
+                Point::new(
+                    (point.x - over.x0) * (400.0 / (over.x1 - over.x0)),
+                    (point.y - over.y0) * (300.0 / (over.y1 - over.y0)),
+                )
+            };
+            let mut as_dots = Coverage::new(400, 300);
+            as_dots.add_dots(&dots, over, 2.6);
+            let mut as_discs = Coverage::new(400, 300);
+            for few in sorted.chunks(DISCS_PER_THREAD / 2) {
+                as_discs.add_discs(few.iter().map(center), 2.6);
+            }
+            assert_eq!(as_dots, as_discs);
+            assert!(total(&as_dots) > 0.0);
+        }
+    }
+
+    #[test]
+    fn colored_dots_paint_what_their_discs_paint_from_the_least_y_up() {
+        let points = clustered();
+        let color = |point: &Point| {
+            let opacity = if (point.x as usize).is_multiple_of(3) {
+                140
+            } else {
+                255
+            };
+            [point.x as u8, point.y as u8, 77, opacity]
+        };
+        let dots = Dots::new(points.iter().map(|point| (*point, color(point))));
+        let mut sorted = points.clone();
+        sorted.sort_by(|first, second| first.y.total_cmp(&second.y));
+        for over in [
+            Rect::new(-20.0, 203.0, 230.0, 3.0),
+            Rect::new(10.0, 20.0, 90.0, 60.0),
+        ] {
+            let disc = |point: &Point| {
+                let center = Point::new(
+                    (point.x - over.x0) * (400.0 / (over.x1 - over.x0)),
+                    (point.y - over.y0) * (300.0 / (over.y1 - over.y0)),
+                );
+                (center, color(point))
+            };
+            let mut as_dots = Painting::new(400, 300);
+            as_dots.add_dots(&dots, over, 2.6);
+            let mut as_discs = Painting::new(400, 300);
+            for few in sorted.chunks(DISCS_PER_THREAD / 2) {
+                as_discs.add_discs(few.iter().map(disc), 2.6);
+            }
+            assert_eq!(as_dots, as_discs);
+        }
+    }
+
+    #[test]
+    fn dots_over_a_part_of_the_plane_without_width_or_height_add_nothing() {
+        let dots = Dots::new([((1.0, 1.0), ())]);
+        let mut coverage = Coverage::new(8, 8);
+        coverage.add_dots(&dots, Rect::new(0.0, 4.0, 0.0, 0.0), 2.0);
+        coverage.add_dots(&dots, Rect::new(0.0, 4.0, 4.0, 4.0), 2.0);
+        assert_eq!(total(&coverage), 0.0);
     }
 
     #[test]
