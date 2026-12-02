@@ -21,6 +21,7 @@ mod format_types;
 mod hierarchy_cluster;
 mod hierarchy_node;
 mod hierarchy_pack;
+mod hierarchy_partition;
 mod hierarchy_tree;
 mod hierarchy_treemap;
 mod scale_band;
