@@ -89,6 +89,27 @@ impl View {
         (self.zoom, self.size, self.scale_factor) == (other.zoom, other.size, other.scale_factor)
     }
 
+    /// Returns whether the image may be drawn, stretched, in a view under the zoom `now`.
+    ///
+    /// A full image of cells holds up to [`MOST_GROWN`] times magnified, and
+    /// a draft of cells at any zoom. A full image of dots holds within
+    /// [`SAME_SCALE`] of its zoom. A draft of dots holds until it is shrunk
+    /// past its margin. From there on it covers less than the plot, and it
+    /// would lie on the view as a rectangle of dots that are too small.
+    pub fn holds_under(&self, now: PlaneZoom) -> bool {
+        let grown = [
+            now.x.scale / self.zoom.x.scale,
+            now.y.scale / self.zoom.y.scale,
+        ];
+        let holds = |grown: &f64| match (self.marks, self.draft) {
+            (Marks::Scaling, false) => *grown <= MOST_GROWN,
+            (Marks::Scaling, true) => true,
+            (Marks::Fixed, false) => (grown - 1.0).abs() <= SAME_SCALE,
+            (Marks::Fixed, true) => *grown * (1.0 + 2.0 * DRAFT_MARGIN) >= 1.0,
+        };
+        grown.iter().all(holds)
+    }
+
     /// Returns whether the image has fewer pixels than the window where both lie.
     fn is_coarse(&self) -> bool {
         self.pixels_per_unit() < self.scale_factor
@@ -298,29 +319,25 @@ impl<P> Shown<P> {
 
     /// Draws the images into `plot` under `zoom`, each where its data lies.
     ///
-    /// With [`Marks::Scaling`] the full image is on top while it is at most
-    /// [`MOST_GROWN`] times magnified, so a pan changes the sharpness only
-    /// of the strips it brings into view. The draft shows where the full
-    /// image does not reach. With [`Marks::Fixed`] the draft is on top,
-    /// because it is the newer image and as sharp. The image of all the data
-    /// shows where neither reaches. No two overlap, so translucent marks keep
+    /// An image is drawn while it holds, see [`View::holds_under`]. With
+    /// [`Marks::Scaling`] the full image is on top, so a pan changes the
+    /// sharpness only of the strips it brings into view. The draft shows
+    /// where the full image does not reach. With [`Marks::Fixed`] the draft
+    /// is on top, because it is the newer image and as sharp. The image of
+    /// all the data shows where neither reaches. No two overlap, so translucent marks keep
     /// their tone.
     pub fn draw(&self, plot: &mut Frame<'_>, zoom: PlaneZoom) {
         let Some(marks) = self.newest.map(|newest| newest.marks) else {
             return;
         };
         let size = (plot.width(), plot.height());
-        let on_top = |image: &&Image<P>| {
-            let made = image.view.zoom;
-            let grown = [zoom.x.scale / made.x.scale, zoom.y.scale / made.y.scale];
-            match marks {
-                Marks::Fixed => grown.iter().all(|grown| (grown - 1.0).abs() <= SAME_SCALE),
-                Marks::Scaling => grown.iter().all(|grown| *grown <= MOST_GROWN),
-            }
+        let carried = |image: &Option<Image<P>>| {
+            let image = image
+                .as_ref()
+                .filter(|image| image.view.holds_under(zoom))?;
+            Some((image.raster.clone(), image.view.carried_to(zoom, size)))
         };
-        let carried = |image: &Image<P>| (image.raster.clone(), image.view.carried_to(zoom, size));
-        let full = self.full.as_ref().filter(on_top).map(carried);
-        let draft = self.draft.as_ref().map(carried);
+        let (full, draft) = (carried(&self.full), carried(&self.draft));
         let mut layers: Vec<(Raster, Rect)> = match marks {
             Marks::Fixed => draft.into_iter().chain(full).collect(),
             Marks::Scaling => full.into_iter().chain(draft).collect(),
@@ -516,6 +533,33 @@ mod tests {
             Some(full)
         );
         assert_eq!(refining.next(CLOSER, Marks::Scaling, Some(full)), None);
+    }
+
+    #[test]
+    fn a_draft_of_dots_is_dropped_once_it_is_shrunk_past_its_margin() {
+        let out = |scale: f64| PlaneZoom {
+            x: AxisZoom { scale, shift: 0.0 },
+            y: AxisZoom { scale, shift: 0.0 },
+        };
+        let draft = of_dots(view(out(14.5), true));
+        assert!(draft.holds_under(out(14.5)));
+        assert!(draft.holds_under(out(11.0)));
+        assert!(draft.holds_under(out(40.0)));
+        assert!(!draft.holds_under(out(2.4)));
+        // Cells shrink with the view, so their image stays true.
+        assert!(view(out(14.5), true).holds_under(out(2.4)));
+    }
+
+    #[test]
+    fn a_full_image_holds_near_its_zoom_for_dots_and_up_to_twice_it_for_cells() {
+        let at = |scale: f64| PlaneZoom {
+            x: AxisZoom { scale, shift: 0.0 },
+            y: AxisZoom { scale, shift: 0.0 },
+        };
+        let (cells, dots) = (view(at(2.0), false), of_dots(view(at(2.0), false)));
+        assert!(dots.holds_under(at(2.03)) && !dots.holds_under(at(2.1)));
+        assert!(cells.holds_under(at(3.9)) && !cells.holds_under(at(4.1)));
+        assert!(cells.holds_under(at(0.5)));
     }
 
     #[test]
