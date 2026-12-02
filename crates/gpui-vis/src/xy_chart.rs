@@ -741,7 +741,7 @@ mod tests {
         assert!(formatted.0 > narrow.0);
 
         let titled = plot(&drawn(cx, chart(10.0).x_title("Hours").y_title("Level")));
-        assert_eq!(titled.0, narrow.0 + 18.0);
+        assert_eq!(titled.0, narrow.0 + 21.0);
         assert_eq!(titled.3, narrow.3 - 18.0);
     }
 

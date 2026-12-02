@@ -296,6 +296,16 @@ impl<S: Positional> Axis<'_, S> {
         marks.into_iter().map(mark).collect()
     }
 
+    /// Returns the room the title's descenders need between its baseline and the labels.
+    ///
+    /// The baseline faces the labels on a top axis and on a left one, where the title reads upward.
+    fn title_descent(&self, font_size: f64) -> f64 {
+        match self.edge {
+            Edge::Top | Edge::Left => font_size / 4.0,
+            Edge::Bottom | Edge::Right => 0.0,
+        }
+    }
+
     /// Returns how far the axis would reach past `frame` if it were drawn into it.
     ///
     /// Text heights are taken as the font size.
@@ -312,7 +322,7 @@ impl<S: Positional> Axis<'_, S> {
             (widest, font_size / 2.0)
         };
         let title = match self.title {
-            Some(_) => LABEL_GAP * 2.0 + font_size,
+            Some(_) => LABEL_GAP * 2.0 + self.title_descent(font_size) + font_size,
             None => 0.0,
         };
         Reach {
@@ -363,9 +373,11 @@ impl<S: Positional> Draw for Axis<'_, S> {
             });
         }
 
-        let Some(title) = self.title else { return };
+        let Some(title) = self.title.take() else {
+            return;
+        };
         let middle = (start + end) / 2.0;
-        let past_labels = label_offset + LABEL_GAP * 2.0;
+        let past_labels = label_offset + LABEL_GAP * 2.0 + self.title_descent(font_size);
         let title = Label::new(title);
         frame.draw(match self.edge {
             Edge::Bottom => title.at(point(middle, past_labels + font_size)).below(),
@@ -567,7 +579,10 @@ mod tests {
         let right_labels = texts[3..]
             .iter()
             .map(|(_, middle)| 209.0 + label_width(*middle, 209.0));
-        assert!(left_title.x1 < left_labels.fold(f64::INFINITY, f64::min));
+        // The left title's descenders point at the labels. Its area holds them,
+        // and reaches up to 2 px further for the image's padding and whole pixels.
+        let gap = left_labels.fold(f64::INFINITY, f64::min) - left_title.x1;
+        assert!(gap >= 2.0 * LABEL_GAP - 2.0, "the gap is {gap}");
         assert!(right_title.x0 > right_labels.fold(f64::NEG_INFINITY, f64::max));
         for title in [left_title, right_title] {
             assert!(title.height() > title.width());
@@ -588,7 +603,7 @@ mod tests {
                 .title("Distance")
                 .offset(10.0)
                 .reach(frame);
-            assert_eq!(titled.across, 49.0);
+            assert_eq!(titled.across, 52.0);
 
             let plain = left(&y()).ticks(2).reach(frame);
             assert_eq!((plain.across, plain.along), (9.0 + widest, 6.0));
