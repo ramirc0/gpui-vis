@@ -6,7 +6,7 @@
 use std::rc::Rc;
 
 use gpui::{App, Window};
-pub use gpui_vis_layout::zoom::Transform;
+pub use gpui_vis_layout::zoom::{Axes, AxisZoom, PlaneZoom, Transform};
 
 use crate::{Frame, scale::Continuous};
 
@@ -137,6 +137,54 @@ impl Frame<'_> {
                 ..transform
             };
             listener(&next, window, cx);
+        });
+    }
+
+    /// Reports the next [`PlaneZoom`] as the wheel turns, a pinch moves or a drag pulls over this frame, along `axes`.
+    ///
+    /// A plot registers itself with [`Axes::Both`]. A frame laid over the
+    /// bottom axis, as wide as the plot, registers with [`Axes::X`], and one
+    /// over the left axis, as high as the plot, with [`Axes::Y`]. A scroll
+    /// over an axis then zooms that axis alone, and a drag there pans it
+    /// alone. The listener limits the value, with [`AxisZoom::limited`] and
+    /// [`AxisZoom::within`], before it stores it.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{Margin, chart, scale, zoom::{Axes, PlaneZoom}};
+    ///
+    /// let zoom = PlaneZoom::IDENTITY;
+    /// let element = chart(move |frame| {
+    ///     let height = frame.height();
+    ///     let under = Margin { top: height - 40.0, right: 0.0, bottom: 0.0, left: 50.0 };
+    ///     frame.inset(under).on_zoom_along(zoom, Axes::X, |next, _, _| println!("{next:?}"));
+    ///     let mut plot = frame.inset(Margin { top: 0.0, right: 0.0, bottom: 40.0, left: 50.0 });
+    ///     let whole = scale::Linear::new([0.0, 100.0], plot.x_range());
+    ///     let (low, high) = zoom.x.rescale(&whole);
+    ///     let x = scale::Linear::new([low, high], plot.x_range());
+    ///     plot.on_zoom_along(zoom, Axes::Both, |next, _, _| println!("{next:?}"));
+    /// });
+    /// ```
+    pub fn on_zoom_along(
+        &mut self,
+        zoom: PlaneZoom,
+        axes: Axes,
+        listener: impl Fn(&PlaneZoom, &mut Window, &mut App) + 'static,
+    ) {
+        let listener = Rc::new(listener);
+        self.on_wheel({
+            let listener = listener.clone();
+            move |wheel, window, cx| listener(&zoom.then(wheel.zoomed, axes), window, cx)
+        });
+        self.on_drag(move |drag, window, cx| {
+            let travel = drag.current - drag.start;
+            let pull = Transform {
+                scale: 1.0,
+                x: travel.x,
+                y: travel.y,
+            };
+            listener(&zoom.then(pull, axes), window, cx);
         });
     }
 }

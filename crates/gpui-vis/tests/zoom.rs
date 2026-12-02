@@ -6,7 +6,10 @@ use gpui::{
     Context, InputEvent, IntoElement, Modifiers, MouseButton, ParentElement, PinchEvent, Render,
     ScrollDelta, ScrollEvent, Styled, TestAppContext, VisualTestContext, Window, div, point, px,
 };
-use gpui_vis::{Margin, chart, scale, zoom::Transform};
+use gpui_vis::{
+    Margin, chart, scale,
+    zoom::{Axes, AxisZoom, PlaneZoom, Transform},
+};
 
 /// What the chart's listeners were told.
 #[derive(Default)]
@@ -232,4 +235,76 @@ fn a_transform_zooms_about_the_pointer_and_pans_with_a_drag(cx: &mut TestAppCont
         seen.borrow().transforms[1..],
         [panned(25.0, 15.0), panned(30.0, 10.0)]
     );
+}
+
+/// A plot that zooms both ways, and a strip under it, as wide, that zooms along x only.
+struct Planes {
+    seen: Rc<RefCell<Vec<PlaneZoom>>>,
+}
+
+impl Render for Planes {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (in_plot, in_strip) = (self.seen.clone(), self.seen.clone());
+        let chart = chart(move |frame| {
+            let start = PlaneZoom::IDENTITY;
+            let under = Margin {
+                top: 280.0,
+                right: 10.0,
+                bottom: 0.0,
+                left: 30.0,
+            };
+            frame
+                .inset(under)
+                .on_zoom_along(start, Axes::X, move |next, _, _| {
+                    in_strip.borrow_mut().push(*next);
+                });
+            frame
+                .inset(MARGIN)
+                .on_zoom_along(start, Axes::Both, move |next, _, _| {
+                    in_plot.borrow_mut().push(*next);
+                });
+        });
+        div()
+            .pt(px(50.))
+            .pl(px(100.))
+            .child(chart.w(px(400.)).h(px(300.)))
+    }
+}
+
+#[gpui::test]
+fn a_scroll_over_the_strip_under_the_plot_zooms_x_alone(cx: &mut TestAppContext) {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let (_, cx) = cx.add_window_view({
+        let seen = seen.clone();
+        move |_, _| Planes { seen }
+    });
+    let twice = ScrollDelta::Pixels(point(px(0.), px(500.)));
+    // The strip spans 280 to 300 down the chart, which starts at (100, 50).
+    scroll(cx, (310.0, 340.0), twice);
+    let along_x = *seen.borrow().last().expect("a step over the strip");
+    assert_eq!((along_x.x.scale, along_x.y), (2.0, AxisZoom::IDENTITY));
+    assert_eq!(along_x.x.invert(180.0), 180.0);
+
+    scroll(cx, MIDDLE, twice);
+    let both = *seen.borrow().last().expect("a step over the plot");
+    assert_eq!((both.x.scale, both.y.scale), (2.0, 2.0));
+    assert_eq!(
+        both.invert((180.0, 135.0)),
+        gpui_vis::Point::new(180.0, 135.0)
+    );
+}
+
+#[gpui::test]
+fn a_drag_over_the_strip_pans_x_alone(cx: &mut TestAppContext) {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let (_, cx) = cx.add_window_view({
+        let seen = seen.clone();
+        move |_, _| Planes { seen }
+    });
+    let none = Modifiers::default();
+    cx.simulate_mouse_down(point(px(310.), px(340.)), MouseButton::Left, none);
+    cx.simulate_mouse_move(point(px(350.), px(330.)), MouseButton::Left, none);
+    let panned = *seen.borrow().last().expect("a drag over the strip");
+    assert_eq!((panned.x.shift, panned.y.shift), (40.0, 0.0));
+    assert_eq!(panned.x.scale, 1.0);
 }
