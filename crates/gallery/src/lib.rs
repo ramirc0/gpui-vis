@@ -145,6 +145,31 @@ pub fn examples() -> Vec<Example> {
             pointer: Pointer::Away,
         },
         Example {
+            name: "xy-chart",
+            open: examples::xy_chart::open,
+            pointer: Pointer::Hover(420.0, 200.0),
+        },
+        Example {
+            name: "xy-grouped",
+            open: examples::xy_chart::open_grouped,
+            pointer: Pointer::Hover(300.0, 300.0),
+        },
+        Example {
+            name: "xy-stacked",
+            open: examples::xy_chart::open_stacked,
+            pointer: Pointer::Hover(520.0, 250.0),
+        },
+        Example {
+            name: "xy-lines",
+            open: examples::xy_chart::open_lines,
+            pointer: Pointer::Hover(500.0, 250.0),
+        },
+        Example {
+            name: "xy-dots",
+            open: examples::xy_chart::open_dots,
+            pointer: Pointer::Hover(560.0, 300.0),
+        },
+        Example {
             name: "legend",
             open: examples::legend::open,
             pointer: Pointer::Away,

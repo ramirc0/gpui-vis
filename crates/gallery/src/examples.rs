@@ -24,4 +24,5 @@ pub mod stacked_areas;
 pub mod streamgraph;
 pub mod threshold;
 pub mod voronoi;
+pub mod xy_chart;
 pub mod zoom;
