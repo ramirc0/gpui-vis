@@ -29,6 +29,18 @@ pub struct Pie {
 /// One value's share of a [`Pie`].
 ///
 /// Angles are in radians, zero at twelve o'clock, growing clockwise.
+///
+/// # Examples
+///
+/// ```
+/// use std::f64::consts::PI;
+///
+/// use gpui_vis_layout::shape::Pie;
+///
+/// let slices = Pie::new().slices([1.0, 1.0]);
+/// assert_eq!((slices[1].index, slices[1].value), (1, 1.0));
+/// assert_eq!((slices[1].start_angle, slices[1].end_angle), (PI, 2.0 * PI));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Slice {
     /// The position of the value in the input.

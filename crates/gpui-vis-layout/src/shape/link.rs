@@ -10,6 +10,19 @@ use super::arc::arc;
 ///
 /// The radial kinds read both points as positions about the origin, as
 /// [`polar`](super::polar) returns them.
+///
+/// # Examples
+///
+/// ```
+/// use std::f64::consts::FRAC_PI_2;
+///
+/// use gpui_vis_layout::shape::{Link, link, polar};
+///
+/// let parent = polar(0.0, 40.0);
+/// let child = polar(FRAC_PI_2, 80.0);
+/// let edge = link(parent, child, Link::Radial);
+/// assert_eq!(edge.elements().len(), 2);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Link {
     /// A straight line.
