@@ -518,7 +518,7 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let (key, made) = (self.key, self.made.clone());
             chart(move |frame| {
-                let value = frame.kept(key, || {
+                let value = frame.kept(key, |_| {
                     made.set(made.get() + 1);
                     key * 2
                 });

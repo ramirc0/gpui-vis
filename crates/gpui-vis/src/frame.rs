@@ -802,8 +802,9 @@ impl<'a> Frame<'a> {
     /// The chart keeps one value per call site between frames. A redraw that
     /// only moves a crosshair then reuses the layout or the path of the frame
     /// before. Put everything the value depends on into `key`, such as the
-    /// frame's size and the visible domain. For a value that is costly to
-    /// clone, return an `Rc`.
+    /// frame's size and the visible domain. `make` gets this frame, so the
+    /// value can be a [`Raster`] or depend on [`Frame::text_width`]. For a
+    /// value that is costly to clone, return an `Rc`.
     ///
     /// Calls in a loop share one call site and therefore one value, so only
     /// the last key is kept.
@@ -816,7 +817,7 @@ impl<'a> Frame<'a> {
     /// let walk: Vec<f64> = (0..100_000).map(|step| f64::from(step % 97)).collect();
     /// let element = chart(move |frame| {
     ///     let (width, height) = (frame.width(), frame.height());
-    ///     let line = frame.kept((width, height), || {
+    ///     let line = frame.kept((width, height), |_| {
     ///         let steps = walk.iter().enumerate();
     ///         let points = steps.map(|(step, value)| (step as f64 * width / 1e5, height - value));
     ///         shape::line(shape::thinned(points), Curve::Linear)
@@ -825,7 +826,7 @@ impl<'a> Frame<'a> {
     /// });
     /// ```
     #[track_caller]
-    pub fn kept<K, V>(&mut self, key: K, make: impl FnOnce() -> V) -> V
+    pub fn kept<K, V>(&mut self, key: K, make: impl FnOnce(&mut Self) -> V) -> V
     where
         K: PartialEq + 'static,
         V: Clone + 'static,
@@ -841,7 +842,7 @@ impl<'a> Frame<'a> {
             return value.clone();
         }
         drop(kept);
-        let value = make();
+        let value = make(self);
         let kept = Box::new((key, value.clone()));
         self.recording.kept.borrow_mut().insert(site, kept);
         value

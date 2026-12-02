@@ -65,7 +65,7 @@ impl Render for CloudExample {
                 .collect();
             let size = (plot.width(), plot.height());
             // A pointer move needs the same layout again.
-            let rects = plot.kept((size, sizes.clone()), || {
+            let rects = plot.kept((size, sizes.clone()), |_| {
                 Cloud::new(size)
                     .spiral(Spiral::Rectangular)
                     .padding(1.5)

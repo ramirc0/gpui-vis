@@ -59,7 +59,7 @@ impl Render for BenchmarkExample {
             let y = scale::Linear::new([extent.0, extent.1], plot.y_range()).nice();
             let blue = plot.theme().palette[0];
             // A pointer move draws the same line again.
-            let line = plot.kept((visible, plot.width(), plot.height()), || {
+            let line = plot.kept((visible, plot.width(), plot.height()), |_| {
                 // One step past each edge, so the line runs off the plot.
                 let from = (visible.0.floor() as usize).saturating_sub(1);
                 let to = (visible.1.ceil() as usize + 2).min(walk.len());
