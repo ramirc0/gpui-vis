@@ -220,6 +220,11 @@ pub fn examples() -> Vec<Example> {
             pointer: Pointer::Hover(410.0, 270.0),
         },
         Example {
+            name: "cloud",
+            open: examples::cloud::open,
+            pointer: Pointer::Hover(400.0, 250.0),
+        },
+        Example {
             name: "legend",
             open: examples::legend::open,
             pointer: Pointer::Away,

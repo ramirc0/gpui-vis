@@ -8,6 +8,7 @@ pub mod benchmark;
 pub mod box_violin;
 pub mod brush;
 pub mod chord;
+pub mod cloud;
 pub mod curves;
 pub mod dendrogram;
 pub mod donut;
