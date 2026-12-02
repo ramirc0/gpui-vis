@@ -3,10 +3,10 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    Bounds, Context, Entity, IntoElement, Modifiers, ParentElement, Pixels, Render, Styled,
-    TestAppContext, VisualTestContext, Window, div, point, px,
+    Bounds, Context, Entity, IntoElement, Modifiers, MouseButton, ParentElement, Pixels, Render,
+    Styled, TestAppContext, VisualTestContext, Window, div, point, px,
 };
-use gpui_vis::{Margin, Point, Rect, chart};
+use gpui_vis::{Drag, Margin, Point, Rect, chart};
 
 /// What the chart's closure saw on each run, and the clicks it was told about.
 #[derive(Default)]
@@ -16,6 +16,7 @@ struct Seen {
     clicks: Vec<Point>,
     /// Clicks as the plot area reports them when its origin is moved to its center.
     centered_clicks: Vec<Point>,
+    drags: Vec<Drag>,
 }
 
 struct Host {
@@ -42,6 +43,8 @@ impl Render for Host {
             let centered = seen.clone();
             plot.translated(plot.center())
                 .on_click(move |at, _, _| centered.borrow_mut().centered_clicks.push(*at));
+            let dragged = seen.clone();
+            plot.on_drag(move |drag, _, _| dragged.borrow_mut().drags.push(*drag));
             plot.on_click(move |at, _, _| seen.borrow_mut().clicks.push(*at));
         });
         div()
@@ -136,6 +139,69 @@ fn a_click_in_the_margin_or_outside_is_ignored(cx: &mut TestAppContext) {
     cx.simulate_click(point(px(50.), px(20.)), Modifiers::default());
     assert!(seen.borrow().clicks.is_empty());
     assert!(seen.borrow().centered_clicks.is_empty());
+}
+
+fn drag(start: (f64, f64), current: (f64, f64), ended: bool) -> Drag {
+    Drag {
+        start: start.into(),
+        current: current.into(),
+        ended,
+    }
+}
+
+#[gpui::test]
+fn a_drag_reports_the_press_and_the_pointer_until_release(cx: &mut TestAppContext) {
+    let (seen, _, cx) = host(cx, true);
+    let left = MouseButton::Left;
+    cx.simulate_mouse_down(point(px(200.), px(100.)), left, Modifiers::default());
+    cx.simulate_mouse_move(point(px(230.), px(110.)), left, Modifiers::default());
+    cx.simulate_mouse_move(point(px(50.), px(20.)), left, Modifiers::default());
+    cx.simulate_mouse_up(point(px(60.), px(20.)), left, Modifiers::default());
+    cx.simulate_mouse_move(point(px(70.), px(20.)), None, Modifiers::default());
+    assert_eq!(
+        seen.borrow().drags,
+        [
+            drag((70.0, 40.0), (100.0, 50.0), false),
+            drag((70.0, 40.0), (-80.0, -40.0), false),
+            drag((70.0, 40.0), (-70.0, -40.0), true),
+        ]
+    );
+    assert!(seen.borrow().clicks.is_empty());
+}
+
+#[gpui::test]
+fn a_press_in_the_margin_starts_no_drag(cx: &mut TestAppContext) {
+    let (seen, _, cx) = host(cx, true);
+    let left = MouseButton::Left;
+    cx.simulate_mouse_down(point(px(110.), px(100.)), left, Modifiers::default());
+    cx.simulate_mouse_move(point(px(200.), px(100.)), left, Modifiers::default());
+    cx.simulate_mouse_up(point(px(200.), px(100.)), left, Modifiers::default());
+    assert!(seen.borrow().drags.is_empty());
+    assert!(seen.borrow().clicks.is_empty());
+}
+
+#[gpui::test]
+fn a_click_is_a_drag_that_ends_where_it_started(cx: &mut TestAppContext) {
+    let (seen, _, cx) = host(cx, true);
+    cx.simulate_click(point(px(200.), px(100.)), Modifiers::default());
+    assert_eq!(
+        seen.borrow().drags,
+        [drag((70.0, 40.0), (70.0, 40.0), true)]
+    );
+    assert_eq!(seen.borrow().clicks.len(), 1);
+}
+
+#[gpui::test]
+fn a_drag_ends_on_the_first_move_without_the_button(cx: &mut TestAppContext) {
+    let (seen, _, cx) = host(cx, true);
+    let left = MouseButton::Left;
+    cx.simulate_mouse_down(point(px(200.), px(100.)), left, Modifiers::default());
+    cx.simulate_mouse_move(point(px(210.), px(100.)), None, Modifiers::default());
+    cx.simulate_mouse_move(point(px(220.), px(100.)), None, Modifiers::default());
+    assert_eq!(
+        seen.borrow().drags,
+        [drag((70.0, 40.0), (80.0, 40.0), true)]
+    );
 }
 
 struct Clipping;

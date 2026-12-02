@@ -23,6 +23,7 @@
 pub mod axis;
 mod chart;
 mod frame;
+mod gesture;
 pub mod grid;
 mod label;
 mod legend;
@@ -32,6 +33,7 @@ mod theme;
 
 pub use chart::{Chart, chart};
 pub use frame::{Draw, Frame, Margin};
+pub use gesture::Drag;
 pub use gpui_vis_layout::search::{nearest, nearest_point};
 pub use gpui_vis_layout::shape::Curve;
 pub use gpui_vis_layout::{format, jiff, scale, shape};

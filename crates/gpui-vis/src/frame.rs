@@ -12,7 +12,8 @@ use kurbo::{
 };
 
 use crate::{
-    Stroke, Theme,
+    Drag, Stroke, Theme,
+    gesture::{Listener, Listeners},
     path_cache::{Outline, PathCache},
 };
 
@@ -295,11 +296,46 @@ impl<'a> Frame<'a> {
     /// The position is in this frame's coordinates. A listener from
     /// `cx.listener` fits, so a click can update the view.
     pub fn on_click(&mut self, listener: impl Fn(&Point, &mut Window, &mut App) + 'static) {
-        self.recording.click_listeners.push(ClickListener {
+        let listener = self.listener(listener);
+        self.recording.listeners.clicks.push(listener);
+    }
+
+    /// Calls `listener` as the pointer moves with the left button held, for a press inside this frame.
+    ///
+    /// The last call has `ended` set. A click is a drag that ends where it
+    /// started. The listener that was registered when the button went down
+    /// takes the whole drag, so what it captured stays as it was at the press.
+    /// A new position is then the pressed one plus the pointer's travel.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::{cell::Cell, rc::Rc};
+    ///
+    /// use gpui_vis::{Circle, Point, chart};
+    ///
+    /// let center = Rc::new(Cell::new(Point::new(50.0, 50.0)));
+    /// let element = chart(move |frame| {
+    ///     let pressed = center.get();
+    ///     frame.fill(Circle::new(pressed, 10.0), gpui::blue());
+    ///     let center = center.clone();
+    ///     frame.on_drag(move |drag, window, _| {
+    ///         center.set(pressed + (drag.current - drag.start));
+    ///         window.refresh();
+    ///     });
+    /// });
+    /// ```
+    pub fn on_drag(&mut self, listener: impl Fn(&Drag, &mut Window, &mut App) + 'static) {
+        let listener = self.listener(listener);
+        self.recording.listeners.drags.push(listener);
+    }
+
+    fn listener<E>(&self, handler: impl Fn(&E, &mut Window, &mut App) + 'static) -> Listener<E> {
+        Listener {
             area: self.area + self.offset,
             offset: self.offset,
-            listener: Rc::new(listener),
-        });
+            handler: Rc::new(handler),
+        }
     }
 
     /// Shows `content` in a box that floats beside `at`, above everything else in the window.
@@ -505,7 +541,7 @@ pub(crate) struct Recording {
     items: Vec<Item>,
     /// The clip of the last item recorded.
     clip: Option<Rect>,
-    click_listeners: Vec<ClickListener>,
+    listeners: Listeners,
     tooltips: Vec<Tooltip>,
 }
 
@@ -515,16 +551,6 @@ pub(crate) struct Tooltip {
     pub(crate) at: Point,
     pub(crate) content: AnyElement,
 }
-
-pub(crate) struct ClickListener {
-    /// The listening frame, in the chart's coordinates.
-    pub(crate) area: Rect,
-    /// From the listening frame's coordinates to the chart's.
-    pub(crate) offset: Vec2,
-    pub(crate) listener: Rc<ClickHandler>,
-}
-
-type ClickHandler = dyn Fn(&Point, &mut Window, &mut App);
 
 enum Item {
     Quad {
@@ -565,7 +591,7 @@ impl Recording {
             reads_pointer: Cell::new(false),
             items: Vec::new(),
             clip: None,
-            click_listeners: Vec::new(),
+            listeners: Listeners::default(),
             tooltips: Vec::new(),
         }
     }
@@ -582,8 +608,8 @@ impl Recording {
         self.reads_pointer.get()
     }
 
-    pub(crate) fn click_listeners(&mut self) -> Vec<ClickListener> {
-        std::mem::take(&mut self.click_listeners)
+    pub(crate) fn listeners(&mut self) -> Listeners {
+        std::mem::take(&mut self.listeners)
     }
 
     /// Paints the recording with the chart's top left at `origin`, and leaves it empty.

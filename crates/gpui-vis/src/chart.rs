@@ -15,12 +15,15 @@ use gpui::{
 use kurbo::{Point, Size};
 
 use crate::{
-    Frame, Theme,
-    frame::{ClickListener, Outlines, Recording, Tooltip},
+    Drag, Frame, Theme,
+    frame::{Outlines, Recording, Tooltip},
+    gesture::{Listener, Listeners},
 };
 
 /// The distance between a tooltip and its point, along each axis.
 const TOOLTIP_GAP: f32 = 8.0;
+/// How far the pointer may travel between press and release for the pair to count as a click.
+const CLICK_TRAVEL: f64 = 4.0;
 /// The least distance between a tooltip and the window's edge.
 const TOOLTIP_WINDOW_MARGIN: f32 = 4.0;
 
@@ -89,7 +92,28 @@ struct Pointer {
     hovered: Rc<Cell<bool>>,
     /// Set when the pointer leaves the window, because GPUI keeps the last position.
     exited: Rc<Cell<bool>>,
-    pressed: Rc<Cell<bool>>,
+    press: Rc<RefCell<Option<Press>>>,
+}
+
+/// A left button that is down, and the drag listeners that were under it when it went down.
+#[derive(Clone)]
+struct Press {
+    /// In the chart's coordinates.
+    start: Point,
+    drags: Vec<Listener<Drag>>,
+}
+
+impl Press {
+    fn report(&self, current: Point, ended: bool, window: &mut Window, cx: &mut App) {
+        for drag in &self.drags {
+            let drag_in_frame = Drag {
+                start: self.start - drag.offset,
+                current: current - drag.offset,
+                ended,
+            };
+            (drag.handler)(&drag_in_frame, window, cx);
+        }
+    }
 }
 
 /// What prepaint hands to paint.
@@ -201,10 +225,7 @@ impl Element for Chart {
             recording.reads_pointer(),
             window,
         );
-        let listeners = recording.click_listeners();
-        if !listeners.is_empty() {
-            track_clicks(pointer, &prepainted.hitbox, listeners, window);
-        }
+        track_presses(pointer, &prepainted.hitbox, recording.listeners(), window);
     }
 }
 
@@ -281,19 +302,41 @@ fn track_hover(pointer: &Pointer, hitbox: &Hitbox, reads_pointer: bool, window: 
     });
 }
 
-/// Reports a left press and release inside the chart to the listeners whose frames contain the release.
-fn track_clicks(
-    pointer: &Pointer,
-    hitbox: &Hitbox,
-    listeners: Vec<ClickListener>,
-    window: &mut Window,
-) {
+/// Follows the left button from press to release, and reports drags and clicks.
+///
+/// The drag listeners under a press are kept with it. They take the whole
+/// drag, though each frame registers new ones.
+fn track_presses(pointer: &Pointer, hitbox: &Hitbox, listeners: Listeners, window: &mut Window) {
+    let Listeners { clicks, drags } = listeners;
+    if clicks.is_empty() && drags.is_empty() && pointer.press.borrow().is_none() {
+        return;
+    }
     window.on_mouse_event({
         let (pointer, hitbox) = (pointer.clone(), hitbox.clone());
         move |event: &MouseDownEvent, phase, window, _| {
             if phase.bubble() && event.button == MouseButton::Left && hitbox.is_hovered(window) {
-                pointer.pressed.set(true);
+                let start = local(event.position, hitbox.bounds);
+                let under = |drag: &&Listener<Drag>| drag.area.contains(start);
+                let drags = drags.iter().filter(under).cloned().collect();
+                pointer.press.replace(Some(Press { start, drags }));
             }
+        }
+    });
+    window.on_mouse_event({
+        let (pointer, hitbox) = (pointer.clone(), hitbox.clone());
+        move |event: &MouseMoveEvent, phase, window, cx| {
+            if !phase.bubble() {
+                return;
+            }
+            let Some(press) = pointer.press.borrow().clone() else {
+                return;
+            };
+            // The release was missed, for example outside the window.
+            let ended = !event.dragging();
+            if ended {
+                pointer.press.take();
+            }
+            press.report(local(event.position, hitbox.bounds), ended, window, cx);
         }
     });
     window.on_mouse_event({
@@ -302,15 +345,16 @@ fn track_clicks(
             if !phase.bubble() || event.button != MouseButton::Left {
                 return;
             }
-            if !pointer.pressed.replace(false) || !hitbox.is_hovered(window) {
+            let Some(press) = pointer.press.take() else {
+                return;
+            };
+            let position = local(event.position, hitbox.bounds);
+            press.report(position, true, window, cx);
+            if (position - press.start).hypot() > CLICK_TRAVEL || !hitbox.is_hovered(window) {
                 return;
             }
-            let position = local(event.position, hitbox.bounds);
-            for click in listeners
-                .iter()
-                .filter(|click| click.area.contains(position))
-            {
-                (click.listener)(&(position - click.offset), window, cx);
+            for click in clicks.iter().filter(|click| click.area.contains(position)) {
+                (click.handler)(&(position - click.offset), window, cx);
             }
         }
     });
