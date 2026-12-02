@@ -12,7 +12,6 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::LazyLock,
     time::Instant,
 };
 
@@ -131,17 +130,6 @@ impl View {
     }
 }
 
-/// Returns whether the gallery was started with `GALLERY_SHARP_AT_REST` set.
-///
-/// A view of dots that has stopped then gets a full image, as a view of
-/// cells always does. Without it the draft stays, so the picture is the same
-/// moving and at rest, at half the window's sharpness.
-fn sharp_at_rest() -> bool {
-    static SHARP: LazyLock<bool> =
-        LazyLock::new(|| std::env::var_os("GALLERY_SHARP_AT_REST").is_some());
-    *SHARP
-}
-
 /// A plot's size and the window's pixels per unit, as the chart's closure last saw them.
 pub type Plot = ((f64, f64), f64);
 
@@ -188,9 +176,9 @@ impl<B: Send + 'static> Refining<B> {
     ///
     /// A view that shows something else gets a draft. Once the draft of the
     /// current view is shown, the view has stopped. A draft of cells then
-    /// gets its full image, and a draft of dots does with
-    /// `GALLERY_SHARP_AT_REST`. Returns `None` before the first frame and
-    /// when the view has its last image.
+    /// gets its full image. A draft of dots stays, so the picture is the same
+    /// moving and at rest. Returns `None` before the first frame and when
+    /// the view has its last image.
     pub fn next(&self, zoom: PlaneZoom, marks: Marks, shown: Option<View>) -> Option<View> {
         let (size, scale_factor) = self.seen.get()?;
         let draft = View {
@@ -202,8 +190,7 @@ impl<B: Send + 'static> Refining<B> {
         };
         match self.landed.or(shown) {
             Some(shown) if shown.shows_what(&draft) => {
-                let sharpens = marks == Marks::Scaling || sharp_at_rest();
-                (sharpens && shown.is_coarse()).then_some(View {
+                (marks == Marks::Scaling && shown.is_coarse()).then_some(View {
                     draft: false,
                     ..draft
                 })
@@ -349,7 +336,7 @@ impl Shown {
         let (full, draft) = (carried(&self.full), carried(&self.draft));
         // Without a full image per stop, the only full image of dots is the first one.
         // On top, it would make the view at its zoom sharper than at every other.
-        let mut layers: Vec<(Raster, Rect)> = if marks == Marks::Scaling || sharp_at_rest() {
+        let mut layers: Vec<(Raster, Rect)> = if marks == Marks::Scaling {
             full.into_iter().chain(draft).collect()
         } else {
             draft.into_iter().chain(full).collect()
