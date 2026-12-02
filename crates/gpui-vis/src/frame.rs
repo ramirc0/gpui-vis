@@ -389,9 +389,25 @@ impl<'a> Frame<'a> {
         }
     }
 
-    /// Returns the width of `text` at `font_size`.
-    pub(crate) fn measure(&mut self, text: &SharedString, font_size: f64) -> f64 {
-        f64::from(self.shape(text.clone(), font_size, Hsla::default()).width())
+    /// Returns the width of `text` at `font_size`, in the chart's font.
+    ///
+    /// A layout that packs text, such as [`cloud::Cloud`](crate::cloud::Cloud),
+    /// needs the width of each word before it draws one.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use gpui_vis::{Label, Rect, chart};
+    ///
+    /// let element = chart(|frame| {
+    ///     let width = frame.text_width("Total", 14.0);
+    ///     let center = frame.center();
+    ///     frame.fill(Rect::from_center_size(center, (width + 12.0, 24.0)), gpui::yellow());
+    ///     frame.draw(Label::new("Total").size(14.0).at(center).centered());
+    /// });
+    /// ```
+    pub fn text_width(&mut self, text: impl Into<SharedString>, font_size: f64) -> f64 {
+        f64::from(self.shape(text.into(), font_size, Hsla::default()).width())
     }
 
     /// Draws `text`, turned clockwise by `degrees` about `at`.
@@ -1176,7 +1192,7 @@ mod tests {
     #[gpui::test]
     fn labels_are_placed_from_their_measured_size(cx: &mut TestAppContext) {
         let recording = record(cx, |frame| {
-            let width = frame.measure(&"abcd".into(), 10.0);
+            let width = frame.text_width("abcd", 10.0);
             assert!(width > 0.0);
             frame.draw(
                 crate::Label::new("abcd")

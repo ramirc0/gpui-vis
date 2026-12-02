@@ -716,8 +716,7 @@ mod tests {
     fn the_margins_fit_the_tick_labels_and_the_titles(cx: &mut TestAppContext) {
         let chart =
             |top: f64| XyChart::new().series(Series::line("Level", [(0.0, 0.0), (1.0, top)]));
-        let width =
-            |frame: &mut Frame<'_>, label: &str| frame.measure(&label.to_owned().into(), 12.0);
+        let width = |frame: &mut Frame<'_>, label: &str| frame.text_width(label.to_owned(), 12.0);
         let mut widths = (0.0, 0.0, 0.0);
         record(cx, |frame| {
             widths = (

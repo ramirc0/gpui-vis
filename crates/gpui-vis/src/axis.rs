@@ -281,7 +281,7 @@ impl<S: Positional> Axis<'_, S> {
                 Some(format) => format(&mark.value),
                 None => mark.label,
             });
-            let width = frame.measure(&text, font_size);
+            let width = frame.text_width(text.clone(), font_size);
             let extent = if horizontal { width } else { font_size };
             let fits = last_label.is_none_or(|(last_at, last_extent)| {
                 (at - last_at).abs() >= (extent + last_extent) / 2.0 + LABEL_SPACING
@@ -578,7 +578,7 @@ mod tests {
     #[gpui::test]
     fn reach_covers_the_ticks_the_labels_and_the_title(cx: &mut TestAppContext) {
         record(cx, |frame| {
-            let widest = frame.measure(&"10".into(), 12.0);
+            let widest = frame.text_width("10", 12.0);
             assert!(widest > 0.0);
 
             let plain = bottom(&x()).ticks(2).reach(frame);
@@ -596,7 +596,7 @@ mod tests {
             assert_eq!(titled.across, 27.0 + widest);
 
             let crowded = Linear::new([0.0, 1000.0], (0.0, 40.0));
-            let kept = frame.measure(&"900".into(), 12.0);
+            let kept = frame.text_width("900", 12.0);
             assert_eq!(bottom(&crowded).ticks(10).reach(frame).along, kept / 2.0);
         });
     }

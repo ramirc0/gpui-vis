@@ -44,7 +44,7 @@ pub use gesture::Drag;
 pub use gpui_vis_layout::search::{nearest, nearest_point};
 pub use gpui_vis_layout::shape::Curve;
 pub use gpui_vis_layout::{
-    bin, chord, delaunay, format, hierarchy, jiff, sankey, scale, shape, stats,
+    bin, chord, cloud, delaunay, format, hierarchy, jiff, sankey, scale, shape, stats,
 };
 pub use kurbo::{self, BezPath, Circle, Line, Point, Rect, RoundedRect, Shape};
 pub use label::Label;
