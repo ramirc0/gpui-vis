@@ -801,6 +801,17 @@ impl Recording {
         self.items.iter().filter_map(area).collect()
     }
 
+    /// Returns the bounding box of each recorded fill and stroke that is not a quad, in chart coordinates.
+    pub(crate) fn paths(&self) -> Vec<Rect> {
+        let path = |item: &Item| match item {
+            Item::Fill { path, offset, .. } | Item::Stroke { path, offset, .. } => {
+                Some(path.bounding_box() + *offset)
+            }
+            _ => None,
+        };
+        self.items.iter().filter_map(path).collect()
+    }
+
     /// Returns the recorded quads, in chart coordinates. Rules and dashes are quads.
     pub(crate) fn quads(&self) -> Vec<Rect> {
         let quad = |item: &Item| match item {

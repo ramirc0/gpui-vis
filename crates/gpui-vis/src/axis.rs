@@ -240,11 +240,93 @@ impl<'a, S: Positional> Axis<'a, S> {
     }
 }
 
+/// One tick of an axis, with its label and the label's width where the label has room.
+struct Mark {
+    at: f64,
+    label: Option<(SharedString, f64)>,
+}
+
+/// How far an axis reaches past the frame it is drawn into.
+pub(crate) struct Reach {
+    /// The distance from the frame's edge to the far side of the labels and the title.
+    pub(crate) across: f64,
+    /// Half of the longest label, measured along the axis. A label at an end of the range sticks out that far.
+    pub(crate) along: f64,
+}
+
+impl<S: Positional> Axis<'_, S> {
+    fn horizontal(&self) -> bool {
+        matches!(self.edge, Edge::Bottom | Edge::Top)
+    }
+
+    /// Takes the ticks, labels each, and drops the labels that would run into the one before.
+    fn laid_out(&mut self, frame: &mut Frame<'_>) -> Vec<Mark> {
+        let horizontal = self.horizontal();
+        let font_size = frame.theme().font_size;
+        let marks = self.marks.take().unwrap_or_else(|| {
+            let range = self.scale.range();
+            let count = self.ticks.unwrap_or_else(|| {
+                if horizontal {
+                    horizontal_tick_count(range)
+                } else {
+                    vertical_tick_count(range)
+                }
+            });
+            self.scale.ticks(count)
+        });
+        let mut last_label: Option<(f64, f64)> = None;
+        let mark = |mark: Tick<S::Value>| {
+            let at = mark.position;
+            let text = SharedString::from(match &self.format {
+                Some(format) => format(&mark.value),
+                None => mark.label,
+            });
+            let width = frame.measure(&text, font_size);
+            let extent = if horizontal { width } else { font_size };
+            let fits = last_label.is_none_or(|(last_at, last_extent)| {
+                (at - last_at).abs() >= (extent + last_extent) / 2.0 + LABEL_SPACING
+            });
+            if text.is_empty() || !fits {
+                return Mark { at, label: None };
+            }
+            last_label = Some((at, extent));
+            let label = Some((text, width));
+            Mark { at, label }
+        };
+        marks.into_iter().map(mark).collect()
+    }
+
+    /// Returns how far the axis would reach past `frame` if it were drawn into it.
+    ///
+    /// Text heights are taken as the font size.
+    pub(crate) fn reach(mut self, frame: &mut Frame<'_>) -> Reach {
+        let font_size = frame.theme().font_size;
+        let widths = self
+            .laid_out(frame)
+            .into_iter()
+            .filter_map(|mark| mark.label);
+        let widest = widths.map(|(_, width)| width).fold(0.0, f64::max);
+        let (label, along) = if self.horizontal() {
+            (font_size, widest / 2.0)
+        } else {
+            (widest, font_size / 2.0)
+        };
+        let title = match self.title {
+            Some(_) => LABEL_GAP * 2.0 + font_size,
+            None => 0.0,
+        };
+        Reach {
+            across: self.offset + TICK_LENGTH + LABEL_GAP + label + title,
+            along,
+        }
+    }
+}
+
 impl<S: Positional> Draw for Axis<'_, S> {
-    fn draw(self, frame: &mut Frame<'_>) {
+    fn draw(mut self, frame: &mut Frame<'_>) {
         let (start, end) = self.scale.range();
         let (color, font_size) = (frame.theme().axis, frame.theme().font_size);
-        let horizontal = matches!(self.edge, Edge::Bottom | Edge::Top);
+        let horizontal = self.horizontal();
         // `across` runs away from the frame: down, up, left or right of the axis line.
         let ((left, right), (bottom, top)) = (frame.x_range(), frame.y_range());
         let (line, outward) = match self.edge {
@@ -260,40 +342,18 @@ impl<S: Positional> Draw for Axis<'_, S> {
                 Point::new(line + outward * across, along)
             }
         };
-        let marks = self.marks.unwrap_or_else(|| {
-            let count = self.ticks.unwrap_or_else(|| {
-                if horizontal {
-                    horizontal_tick_count((start, end))
-                } else {
-                    vertical_tick_count((start, end))
-                }
-            });
-            self.scale.ticks(count)
-        });
         let label_offset = TICK_LENGTH + LABEL_GAP;
 
         frame.stroke(Line::new(point(start, 0.0), point(end, 0.0)), color);
         let mut widest = 0.0f64;
-        let mut last_label: Option<(f64, f64)> = None;
-        for mark in marks {
-            let at = mark.position;
-            let text = SharedString::from(match &self.format {
-                Some(format) => format(&mark.value),
-                None => mark.label,
-            });
-            let width = frame.measure(&text, font_size);
-            let extent = if horizontal { width } else { font_size };
-            let fits = last_label.is_none_or(|(last_at, last_extent)| {
-                (at - last_at).abs() >= (extent + last_extent) / 2.0 + LABEL_SPACING
-            });
-            if text.is_empty() || !fits {
+        for Mark { at, label } in self.laid_out(frame) {
+            let Some((text, width)) = label else {
                 let end = point(at, UNLABELED_TICK_LENGTH);
                 frame.stroke(Line::new(point(at, 0.0), end), color);
                 continue;
-            }
+            };
             frame.stroke(Line::new(point(at, 0.0), point(at, TICK_LENGTH)), color);
             widest = widest.max(width);
-            last_label = Some((at, extent));
             let label = Label::new(text).at(point(at, label_offset));
             frame.draw(match self.edge {
                 Edge::Bottom => label.below(),
@@ -513,5 +573,31 @@ mod tests {
             assert!(title.height() > title.width());
             assert!((title.center().y - 50.0).abs() <= 1.0);
         }
+    }
+
+    #[gpui::test]
+    fn reach_covers_the_ticks_the_labels_and_the_title(cx: &mut TestAppContext) {
+        record(cx, |frame| {
+            let widest = frame.measure(&"10".into(), 12.0);
+            assert!(widest > 0.0);
+
+            let plain = bottom(&x()).ticks(2).reach(frame);
+            assert_eq!((plain.across, plain.along), (21.0, widest / 2.0));
+            let titled = top(&x())
+                .ticks(2)
+                .title("Distance")
+                .offset(10.0)
+                .reach(frame);
+            assert_eq!(titled.across, 49.0);
+
+            let plain = left(&y()).ticks(2).reach(frame);
+            assert_eq!((plain.across, plain.along), (9.0 + widest, 6.0));
+            let titled = right(&y()).ticks(2).title("Height").reach(frame);
+            assert_eq!(titled.across, 27.0 + widest);
+
+            let crowded = Linear::new([0.0, 1000.0], (0.0, 40.0));
+            let kept = frame.measure(&"900".into(), 12.0);
+            assert_eq!(bottom(&crowded).ticks(10).reach(frame).along, kept / 2.0);
+        });
     }
 }

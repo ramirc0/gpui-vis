@@ -30,8 +30,10 @@ pub mod grid;
 mod label;
 mod legend;
 mod path_cache;
+mod series;
 mod stroke;
 mod theme;
+mod xy_chart;
 pub mod zoom;
 
 pub use annotation::Annotation;
@@ -44,5 +46,7 @@ pub use gpui_vis_layout::{delaunay, format, jiff, scale, shape};
 pub use kurbo::{self, BezPath, Circle, Line, Point, Rect, RoundedRect, Shape};
 pub use label::Label;
 pub use legend::{Legend, Swatch};
+pub use series::{Series, XValue};
 pub use stroke::Stroke;
 pub use theme::Theme;
+pub use xy_chart::XyChart;
