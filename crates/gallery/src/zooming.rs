@@ -101,21 +101,22 @@ impl View {
 
     /// Returns whether the image may be drawn, stretched, in a view under the zoom `now`.
     ///
-    /// A full image of cells holds up to [`MOST_GROWN`] times magnified, and
-    /// a draft of cells at any zoom. A full image of dots holds within
-    /// [`SAME_SCALE`] of its zoom. A draft of dots holds until it is shrunk
-    /// past its margin. From there on it covers less than the plot, and it
-    /// would lie on the view as a rectangle of dots that are too small.
+    /// A full image of cells holds up to [`MOST_GROWN`] times magnified. A
+    /// full image of dots holds within [`SAME_SCALE`] of its zoom. A draft
+    /// holds at any zoom, because it is the newest image and the plot has
+    /// nothing better until the next one lands. After a fast zoom out a
+    /// draft of dots lies on the view as a rectangle of dots that are too
+    /// small. Dropping it there showed bare plot between two drafts, which
+    /// flickered.
     pub fn holds_under(&self, now: PlaneZoom) -> bool {
         let grown = [
             now.x.scale / self.zoom.x.scale,
             now.y.scale / self.zoom.y.scale,
         ];
         let holds = |grown: &f64| match (self.marks, self.draft) {
+            (_, true) => true,
             (Marks::Scaling, false) => *grown <= MOST_GROWN,
-            (Marks::Scaling, true) => true,
             (Marks::Fixed, false) => (grown - 1.0).abs() <= SAME_SCALE,
-            (Marks::Fixed, true) => *grown * (1.0 + 2.0 * self.margin()) >= 1.0,
         };
         grown.iter().all(holds)
     }
@@ -531,18 +532,18 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_of_dots_is_dropped_once_it_is_shrunk_past_its_margin() {
+    fn a_draft_holds_at_any_zoom_until_the_next_one_lands() {
         let out = |scale: f64| PlaneZoom {
             x: AxisZoom { scale, shift: 0.0 },
             y: AxisZoom { scale, shift: 0.0 },
         };
-        let draft = of_dots(view(out(14.5), true));
-        assert!(draft.holds_under(out(14.5)));
-        assert!(draft.holds_under(out(12.5)));
-        assert!(draft.holds_under(out(40.0)));
-        assert!(!draft.holds_under(out(2.4)));
-        // Cells shrink with the view, so their image stays true.
-        assert!(view(out(14.5), true).holds_under(out(2.4)));
+        // A fast zoom out leaves a draft's margin before the next draft lands.
+        // Dropping it then showed bare plot for a frame or two, which flickered.
+        for draft in [view(out(14.5), true), of_dots(view(out(14.5), true))] {
+            assert!(draft.holds_under(out(40.0)));
+            assert!(draft.holds_under(out(11.6)));
+            assert!(draft.holds_under(out(2.4)));
+        }
     }
 
     #[test]
