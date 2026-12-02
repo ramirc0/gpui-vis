@@ -5,6 +5,7 @@ pub mod area;
 pub mod axes;
 pub mod bars;
 pub mod benchmark;
+pub mod benchmark_dots;
 pub mod box_violin;
 pub mod brush;
 pub mod chord;

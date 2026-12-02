@@ -248,7 +248,7 @@ pub fn examples() -> Vec<Example> {
         },
         Example {
             name: "benchmark-dots",
-            open: examples::dots::open_many,
+            open: examples::benchmark_dots::open,
             pointer: Pointer::Hover(560.0, 300.0),
         },
     ]
