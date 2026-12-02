@@ -12,7 +12,7 @@ use gpui_vis_layout::{
     scale::{Band, Linear, Positional, Tick, Time, tick_step},
     shape,
 };
-use kurbo::{BezPath, Circle, Line, Point, Rect, Shape as _};
+use kurbo::{Circle, Line, Point, Rect};
 
 use crate::{
     Frame, Margin, Stroke, Theme,
@@ -304,11 +304,8 @@ impl XyChart {
                     plot.stroke(shape::line(uppers, series.curve), line);
                 }
                 Mark::Dots => {
-                    // One path for all dots paints several times faster than a path each.
-                    let mut dots = BezPath::new();
-                    for center in uppers.filter(|center| center.is_finite()) {
-                        dots.extend(Circle::new(center, DOT_RADIUS).path_elements(0.1));
-                    }
+                    let centers = uppers.filter(|center| center.is_finite());
+                    let dots = shape::merged(centers.map(|center| Circle::new(center, DOT_RADIUS)));
                     plot.fill(dots, color);
                 }
                 Mark::Bars => {

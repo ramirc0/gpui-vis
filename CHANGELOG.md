@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Scales: `Linear`, `Log`, `Pow`, `Symlog`, `Radial`, `Time`, `Band`, `Ordinal`, `Threshold`, `Sequential` and `Diverging`.
   - Number formats after d3-format.
   - Shapes: lines and areas over 20 curves, sectors, pies, stacks, symbols, links and the difference of two lines.
+  - `shape::thinned`, which keeps at most four points per pixel column of a long line, and `shape::merged`, which joins many shapes into one path.
   - Hierarchies: tree, cluster, treemap, circle packing and partition.
   - Flows: sankey and chord layouts.
   - Statistics: bins, quantiles, box summaries and density curves.

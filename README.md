@@ -92,6 +92,7 @@ cargo doc --no-deps -p gpui-vis --open
 
 * Charts built in a loop share one call site. Give each its own `id`, or they share pointer state.
 * A chart that reads `frame.pointer()` redraws its view on every pointer move. Put a chart with much data in its own entity.
+* GPUI sorts every segment of a path into tiles on each paint. Pass a long line through `shape::thinned` first, and fill many dots of one color as one `shape::merged` path.
 * Turned text, such as the title of a left axis, goes through GPUI's SVG renderer. It appears once the renderer has loaded the system fonts, and it does not see fonts added at run time.
 * `scale::Time::new` and `XyChart` read time in the system's zone. Use `scale::Time::utc` or `XyChart::time_zone` for another.
 * A debug build redraws 10 to 20 times slower than a release build. Judge speed with `just bench`.
