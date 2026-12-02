@@ -3,17 +3,25 @@
 //! A scatter plot of a million dots costs the same to paint as an image of
 //! the plot. [`Coverage`] counts how many dots lie over each pixel, and the
 //! caller colors the cells and paints them as one image. [`Painting`] gives
-//! each dot a color of its own.
+//! each dot a color of its own, and [`Cells`] holds a grid of colors. All of
+//! them end as a `Painting`, the pixels of the image. None touches the
+//! window, so a chart can make its pixels on another thread.
 
-use std::{num::NonZero, thread};
+use std::{num::NonZero, ops::Range, sync::Arc, thread};
 
-use kurbo::Point;
+use kurbo::{Point, Rect};
 
 /// How many times a side of a cell is sampled to find the share a disc covers.
 const SAMPLES: usize = 4;
 /// The fewest discs that are worth more than one thread.
 const DISCS_PER_THREAD: usize = 50_000;
 const MOST_THREADS: usize = 8;
+/// The fewest pixels that are worth more than one thread.
+const PIXELS_PER_THREAD: usize = 100_000;
+/// How finely a cell's coverage is told apart. Discs add sixteenths.
+const STEPS_PER_DISC: f32 = 16.0;
+/// The coverage past which a pixel is as opaque as it gets.
+const DEEPEST: usize = 64;
 
 /// A grid of cells, each holding how many discs lie over it.
 ///
@@ -125,6 +133,65 @@ impl Coverage {
         &self.cells
     }
 
+    /// Returns the grid as pixels of `color`, more opaque where more discs lie.
+    ///
+    /// A cell that one disc covers gets the color's opacity. Each further
+    /// disc shows through as much as a second coat of the same paint would,
+    /// so discs that overlap darken as translucent dots do. A clear pixel
+    /// keeps the color with no opacity, which keeps the rims clean when the
+    /// image is stretched.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::Coverage;
+    ///
+    /// let mut coverage = Coverage::new(3, 1);
+    /// coverage.add_discs([(0.5, 0.5), (0.5, 0.5)], 0.5);
+    /// let pixels = coverage.painted([10, 20, 30, 128]).into_pixels();
+    /// assert_eq!(pixels[..3], [10, 20, 30]);
+    /// assert!(pixels[3] > 128);
+    /// assert_eq!(pixels[8..], [10, 20, 30, 0]);
+    /// ```
+    pub fn painted(&self, color: [u8; 4]) -> Painting {
+        let whole = f32::from(color[3]) / 255.0;
+        let opacity = |step: usize| {
+            let discs = step as f32 / STEPS_PER_DISC;
+            let seen_through =
+                (1.0 - whole * discs.min(1.0)) * (1.0 - whole).powf((discs - 1.0).max(0.0));
+            ((1.0 - seen_through).clamp(0.0, 1.0) * 255.0).round() as u8
+        };
+        let deepest = DEEPEST * STEPS_PER_DISC as usize;
+        let opacities: Vec<u8> = (0..=deepest).map(opacity).collect();
+        let mut pixels = [color[0], color[1], color[2], 0].repeat(self.cells.len());
+        let per_thread = pixels_per_thread(self.cells.len());
+        thread::scope(|scope| {
+            let opacities = &opacities;
+            let parts = pixels
+                .chunks_mut(4 * per_thread)
+                .zip(self.cells.chunks(per_thread));
+            for (pixels, cells) in parts {
+                let mut color = move || {
+                    for (pixel, discs) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(cells) {
+                        let step = (discs * STEPS_PER_DISC).round() as usize;
+                        pixel[3] = opacities[step.min(deepest)];
+                    }
+                };
+                if per_thread == self.cells.len() {
+                    color();
+                } else {
+                    scope.spawn(color);
+                }
+            }
+        });
+        Painting {
+            columns: self.columns,
+            rows: self.rows,
+            pixels,
+            scaled: false,
+        }
+    }
+
     /// Adds a disc of `radius` cells about each center.
     ///
     /// A center moves to the middle of its cell first, so every disc has the
@@ -195,8 +262,10 @@ impl PartialEq for Coverage {
 pub struct Painting {
     columns: usize,
     rows: usize,
-    /// Four bytes per pixel, row by row. The color bytes are scaled by the opacity until the painting is done.
+    /// Four bytes per pixel, row by row.
     pixels: Vec<u8>,
+    /// Whether the color bytes are scaled by the opacity, which painting one disc over another needs.
+    scaled: bool,
 }
 
 impl Painting {
@@ -216,6 +285,7 @@ impl Painting {
             columns,
             rows,
             pixels: vec![0; 4 * columns * rows],
+            scaled: true,
         }
     }
 
@@ -275,6 +345,19 @@ impl Painting {
         if !(radius > 0.0 && radius.is_finite()) || self.pixels.is_empty() {
             return;
         }
+        if !self.scaled {
+            for pixel in self.pixels.as_chunks_mut::<4>().0 {
+                let opacity = u32::from(pixel[3]);
+                let scaled = |whole: u8| ((u32::from(whole) * opacity + 127) / 255) as u8;
+                *pixel = [
+                    scaled(pixel[0]),
+                    scaled(pixel[1]),
+                    scaled(pixel[2]),
+                    pixel[3],
+                ];
+            }
+            self.scaled = true;
+        }
         let reach = radius.ceil() as isize;
         // In 256ths, so that a pixel inside the disc takes the color as it is.
         let shares: Vec<u32> = shares(radius, reach)
@@ -315,7 +398,12 @@ impl Painting {
     /// assert_eq!(painting.into_pixels()[4..], [200, 100, 50, 255]);
     /// ```
     pub fn into_pixels(mut self) -> Vec<u8> {
-        for pixel in self.pixels.as_chunks_mut::<4>().0 {
+        let scaled = if self.scaled {
+            &mut self.pixels[..]
+        } else {
+            &mut []
+        };
+        for pixel in scaled.as_chunks_mut::<4>().0 {
             let opacity = u32::from(pixel[3]);
             if opacity > 0 && opacity < 255 {
                 let whole =
@@ -324,6 +412,194 @@ impl Painting {
             }
         }
         self.pixels
+    }
+}
+
+/// A grid of colored cells, such as a heatmap, kept ready to become pixels.
+///
+/// A chart with a million cells cannot draw a rectangle each. It makes a
+/// `Cells` once and paints it anew, at the size of the plot, whenever the
+/// view changes. A clone shares the colors.
+///
+/// A color is four bytes, as in [`Painting`].
+///
+/// # Examples
+///
+/// ```
+/// use gpui_vis_layout::raster::Cells;
+/// use kurbo::Rect;
+///
+/// let (dark, light) = ([0, 0, 0, 255], [255, 255, 255, 255]);
+/// let cells = Cells::new(2, [dark, light, light, dark]);
+/// assert_eq!((cells.columns(), cells.rows()), (2, 2));
+/// let pixels = cells.painted(4, 4, Rect::new(0.0, 0.0, 4.0, 4.0)).into_pixels();
+/// assert_eq!(pixels[..16], [dark, dark, light, light].concat());
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cells {
+    columns: usize,
+    rows: usize,
+    /// Row by row, the top row first.
+    colors: Arc<[[u8; 4]]>,
+}
+
+impl Cells {
+    /// Returns a grid of `columns` cells per row, filled row by row from `colors`, the top row first.
+    ///
+    /// Colors past the last full row are left out. Zero columns give an empty grid.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::Cells;
+    ///
+    /// let cells = Cells::new(2, [[255, 0, 0, 255]; 5]);
+    /// assert_eq!((cells.columns(), cells.rows()), (2, 2));
+    /// ```
+    pub fn new(columns: usize, colors: impl IntoIterator<Item = [u8; 4]>) -> Self {
+        let mut colors: Vec<[u8; 4]> = colors.into_iter().collect();
+        let rows = colors.len().checked_div(columns).unwrap_or(0);
+        colors.truncate(columns * rows);
+        Self {
+            columns,
+            rows,
+            colors: colors.into(),
+        }
+    }
+
+    /// Returns the number of columns.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::Cells;
+    ///
+    /// assert_eq!(Cells::new(4, [[0; 4]; 12]).columns(), 4);
+    /// ```
+    pub fn columns(&self) -> usize {
+        self.columns
+    }
+
+    /// Returns the number of rows.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::Cells;
+    ///
+    /// assert_eq!(Cells::new(4, [[0; 4]; 12]).rows(), 3);
+    /// ```
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    /// Returns `columns` by `rows` pixels that show the grid stretched over `over`.
+    ///
+    /// `over` is in pixels of the result, and the top row of cells is at its
+    /// top. A pixel takes the mean color of the cells it touches, so cells
+    /// smaller than a pixel blend and larger ones keep a sharp edge. A pixel
+    /// outside `over` is clear. The time taken follows the pixels or the
+    /// cells in view, whichever are more.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::Cells;
+    /// use kurbo::Rect;
+    ///
+    /// let cells = Cells::new(2, [[0, 0, 0, 255], [255, 255, 255, 255]]);
+    /// let small = cells.painted(1, 1, Rect::new(0.0, 0.0, 1.0, 1.0)).into_pixels();
+    /// assert_eq!(small, [128, 128, 128, 255]);
+    /// let aside = cells.painted(4, 1, Rect::new(2.0, 0.0, 4.0, 1.0)).into_pixels();
+    /// assert_eq!(aside[..8], [0; 8]);
+    /// ```
+    pub fn painted(&self, columns: usize, rows: usize, over: Rect) -> Painting {
+        let over = over.abs();
+        let across = touched(columns, over.x0, over.width(), self.columns);
+        let down = touched(rows, over.y0, over.height(), self.rows);
+        let mut pixels = vec![0; 4 * columns * rows];
+        let rows_per_thread = (pixels_per_thread(columns * rows) / columns.max(1)).max(1);
+        let bands = pixels.chunks_mut((4 * columns * rows_per_thread).max(1));
+        thread::scope(|scope| {
+            let across = &across;
+            for (band, down) in bands.zip(down.chunks(rows_per_thread)) {
+                let mut color = move || {
+                    let lines = band.chunks_mut((4 * columns).max(1));
+                    for (line, cell_rows) in lines.zip(down) {
+                        let line = line.as_chunks_mut::<4>().0.iter_mut();
+                        for (pixel, cell_columns) in line.zip(across) {
+                            *pixel = self.mean(cell_columns.clone(), cell_rows.clone());
+                        }
+                    }
+                };
+                if rows_per_thread >= rows {
+                    color();
+                } else {
+                    scope.spawn(color);
+                }
+            }
+        });
+        Painting {
+            columns,
+            rows,
+            pixels,
+            scaled: false,
+        }
+    }
+
+    /// Returns the mean color of the cells in `columns` and `rows`, or a clear pixel for no cells.
+    fn mean(&self, columns: Range<usize>, rows: Range<usize>) -> [u8; 4] {
+        let count = (columns.len() * rows.len()) as u32;
+        if count == 1 {
+            return self.colors[rows.start * self.columns + columns.start];
+        }
+        if count == 0 {
+            return [0; 4];
+        }
+        let mut sums = [0u32; 4];
+        for row in rows {
+            let start = row * self.columns;
+            for color in &self.colors[start + columns.start..start + columns.end] {
+                for (sum, channel) in sums.iter_mut().zip(color) {
+                    *sum += u32::from(*channel);
+                }
+            }
+        }
+        sums.map(|sum| ((sum + count / 2) / count) as u8)
+    }
+}
+
+/// Returns, for each of `pixels` pixels, the cells it touches along one axis.
+///
+/// `count` cells lie side by side from `start`, over `length` pixels. A pixel
+/// that touches no cell gets an empty range.
+fn touched(pixels: usize, start: f64, length: f64, count: usize) -> Vec<Range<usize>> {
+    let cells_per_pixel = count as f64 / length;
+    let cell_at = |pixel: f64| ((pixel - start) * cells_per_pixel).clamp(0.0, count as f64);
+    let touches = |pixel: usize| {
+        let (from, to) = (cell_at(pixel as f64), cell_at(pixel as f64 + 1.0));
+        // A cell edge inside the pixel's first or last hundredth does not count as a touch.
+        let (first, last) = ((from + 0.01).floor() as usize, (to - 0.01).ceil() as usize);
+        if to > from {
+            first..last.max(first + 1).min(count)
+        } else {
+            0..0
+        }
+    };
+    if length > 0.0 && length.is_finite() && start.is_finite() {
+        (0..pixels).map(touches).collect()
+    } else {
+        vec![0..0; pixels]
+    }
+}
+
+/// Returns how many of `pixels` pixels each thread colors: all of them when they are few.
+fn pixels_per_thread(pixels: usize) -> usize {
+    let threads = thread::available_parallelism().map_or(1, NonZero::get);
+    if pixels < 2 * PIXELS_PER_THREAD {
+        pixels.max(1)
+    } else {
+        pixels.div_ceil(threads.min(MOST_THREADS))
     }
 }
 
@@ -617,6 +893,116 @@ mod tests {
         painting.add_discs([((1.5, 1.5), color)], 0.0);
         assert_eq!(painting.into_pixels(), [0; 64]);
         Painting::new(0, 3).add_discs([((0.5, 0.5), color)], 2.0);
+    }
+
+    #[test]
+    fn a_painted_cell_is_as_opaque_as_that_many_coats_of_the_color() {
+        let mut coverage = Coverage::new(4, 1);
+        coverage.add_discs([(1.5, 0.5), (2.5, 0.5), (2.5, 0.5)], 0.75);
+        // One disc covers its cell and a quarter of each neighbor.
+        assert_eq!(coverage.cells(), [0.25, 1.5, 2.25, 0.5]);
+        let pixels = coverage.painted([255, 0, 0, 128]).into_pixels();
+        let half = 128.0 / 255.0f32;
+        let opacity = |coats: f32| (255.0 * (1.0 - (1.0 - half).powf(coats))).round() as u8;
+        assert_eq!(pixel(&pixels, 4, 1, 0), [255, 0, 0, opacity(1.5)]);
+        assert_eq!(pixel(&pixels, 4, 2, 0), [255, 0, 0, opacity(2.25)]);
+        // Less than one disc is a share of one coat.
+        assert_eq!(pixel(&pixels, 4, 0, 0), [255, 0, 0, 32]);
+        assert_eq!(pixel(&pixels, 4, 3, 0), [255, 0, 0, 64]);
+    }
+
+    #[test]
+    fn a_clear_painted_cell_keeps_the_color_and_an_opaque_color_stays_smooth() {
+        let mut coverage = Coverage::new(4, 1);
+        coverage.add_discs([(1.5, 0.5)], 0.75);
+        let pixels = coverage.painted([0, 128, 255, 255]).into_pixels();
+        assert_eq!(pixel(&pixels, 4, 3, 0), [0, 128, 255, 0]);
+        assert_eq!(pixel(&pixels, 4, 1, 0), [0, 128, 255, 255]);
+        assert_eq!(pixel(&pixels, 4, 0, 0), [0, 128, 255, 64]);
+    }
+
+    #[test]
+    fn discs_can_be_painted_over_painted_coverage() {
+        let mut coverage = Coverage::new(9, 1);
+        coverage.add_discs([(1.5, 0.5)], 1.0);
+        let mut painting = coverage.painted([200, 100, 0, 255]);
+        painting.add_discs([((7.5, 0.5), [0, 0, 250, 255])], 1.0);
+        let pixels = painting.into_pixels();
+        assert_eq!(pixel(&pixels, 9, 1, 0), [200, 100, 0, 255]);
+        assert_eq!(pixel(&pixels, 9, 7, 0), [0, 0, 250, 255]);
+        assert_eq!(pixel(&pixels, 9, 4, 0)[3], 0);
+    }
+
+    #[test]
+    fn a_pixel_touches_the_cells_it_overlaps() {
+        // Four cells over eight pixels from pixel 2: each cell is two pixels wide.
+        let wide = touched(12, 2.0, 8.0, 4);
+        assert_eq!(wide[..3], [0..0, 0..0, 0..1]);
+        assert_eq!(wide[3..6], [0..1, 1..2, 1..2]);
+        assert_eq!(wide[9..], [3..4, 0..0, 0..0]);
+        // Eight cells over four pixels: each pixel holds two cells.
+        assert_eq!(touched(4, 0.0, 4.0, 8), [0..2, 2..4, 4..6, 6..8]);
+        // Two cells over three pixels: the middle pixel lies on both.
+        assert_eq!(touched(3, 0.0, 3.0, 2), [0..1, 0..2, 1..2]);
+        assert_eq!(touched(2, 0.0, 0.0, 4), [0..0, 0..0]);
+        assert_eq!(touched(2, f64::NAN, 4.0, 4), [0..0, 0..0]);
+    }
+
+    #[test]
+    fn large_cells_keep_their_color_and_small_ones_blend() {
+        let (dark, light) = ([0, 0, 0, 255], [255, 255, 255, 255]);
+        let cells = Cells::new(2, [dark, light, light, dark]);
+
+        let large = cells
+            .painted(4, 4, Rect::new(0.0, 0.0, 4.0, 4.0))
+            .into_pixels();
+        assert_eq!(large[..16], [dark, dark, light, light].concat());
+        assert_eq!(large[48..], [light, light, dark, dark].concat());
+
+        let small = cells
+            .painted(1, 1, Rect::new(0.0, 0.0, 1.0, 1.0))
+            .into_pixels();
+        assert_eq!(small, [128, 128, 128, 255]);
+
+        let aside = cells
+            .painted(4, 2, Rect::new(2.0, 0.0, 4.0, 2.0))
+            .into_pixels();
+        assert_eq!(aside[..16], [[0; 4], [0; 4], dark, light].concat());
+        assert_eq!(aside[16..], [[0; 4], [0; 4], light, dark].concat());
+    }
+
+    #[test]
+    fn many_cells_on_several_threads_match_the_cells() {
+        let side = 600;
+        let cells = Cells::new(
+            side,
+            (0..side * side).map(|cell| [0, (cell % 251) as u8, 0, 255]),
+        );
+        let whole = Rect::new(0.0, 0.0, side as f64, side as f64);
+        let pixels = cells.painted(side, side, whole).into_pixels();
+        let shades = pixels.as_chunks::<4>().0.iter().enumerate();
+        assert_eq!(pixels.len(), 4 * side * side);
+        assert!(
+            shades
+                .into_iter()
+                .all(|(cell, pixel)| *pixel == [0, (cell % 251) as u8, 0, 255])
+        );
+    }
+
+    #[test]
+    fn colors_past_the_last_full_row_are_left_out() {
+        let cells = Cells::new(3, [[9; 4]; 8]);
+        assert_eq!(
+            (cells.columns(), cells.rows(), cells.colors.len()),
+            (3, 2, 6)
+        );
+        let none = Cells::new(0, [[9; 4]; 8]);
+        assert_eq!((none.columns(), none.rows()), (0, 0));
+        assert_eq!(
+            none.painted(2, 1, Rect::new(0.0, 0.0, 2.0, 1.0))
+                .into_pixels(),
+            [0; 8]
+        );
     }
 
     #[test]
