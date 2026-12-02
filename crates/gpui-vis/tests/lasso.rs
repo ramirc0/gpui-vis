@@ -137,3 +137,23 @@ fn the_next_drag_starts_a_new_lasso(cx: &mut TestAppContext) {
         [(200.0, 200.0), (230.0, 200.0)].map(Point::from)
     );
 }
+
+#[gpui::test]
+fn a_lasso_stays_inside_its_frame(cx: &mut TestAppContext) {
+    let (seen, cx) = host(cx);
+    let left = MouseButton::Left;
+    cx.simulate_mouse_down(in_window((10., 10.)), left, Modifiers::default());
+    for to in [(500., 10.), (500., 400.), (-90., 400.), (-90., -40.)] {
+        cx.simulate_mouse_move(in_window(to), left, Modifiers::default());
+    }
+    cx.simulate_mouse_up(in_window((-90., -40.)), left, Modifiers::default());
+    let last = seen.borrow().last().cloned().expect("a drag");
+    let expected = [
+        (10.0, 10.0),
+        (360.0, 10.0),
+        (360.0, 270.0),
+        (0.0, 270.0),
+        (0.0, 0.0),
+    ];
+    assert_eq!(corners(&last), expected.map(Point::from));
+}

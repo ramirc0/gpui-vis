@@ -4,7 +4,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use gpui::{App, CursorStyle, Window};
 pub use gpui_vis_layout::lasso::Lasso;
-use kurbo::{Line, Point};
+use kurbo::{Line, Point, Rect};
 
 use crate::{Curve, Frame, Stroke, shape};
 
@@ -33,7 +33,8 @@ impl Frame<'_> {
     /// Calls `listener` with the lasso that a drag over this frame draws, and draws `drawn`.
     ///
     /// The lasso follows the pointer from the press on, and its end joins
-    /// its start. The listener is told at each move, and a last time with
+    /// its start. A pointer that leaves this frame draws along the frame's
+    /// edge, as a brush stops there. The listener is told at each move, and a last time with
     /// `ended` set. Keep the lasso and pass it back as `drawn` to show its
     /// outline, in this frame's coordinates. Drop it when the drag has
     /// ended, or keep it to leave the outline on the chart.
@@ -72,7 +73,8 @@ impl Frame<'_> {
         listener: impl Fn(&LassoDrag, &mut Window, &mut App) + 'static,
     ) {
         let (x, y) = (self.x_range(), self.y_range());
-        self.cursor(kurbo::Rect::new(x.0, y.1, x.1, y.0), CursorStyle::Crosshair);
+        let area = Rect::new(x.0, y.1, x.1, y.0);
+        self.cursor(area, CursorStyle::Crosshair);
         if let Some(lasso) = drawn
             && let [first, .., last] = lasso.corners()
         {
@@ -97,8 +99,13 @@ impl Frame<'_> {
                 corners.push(drag.start);
             }
             let last = corners[corners.len() - 1];
-            if (drag.current - last).hypot() >= LEAST_STEP {
-                corners.push(drag.current);
+            // A drag goes on outside the frame.
+            let current = Point::new(
+                drag.current.x.clamp(area.x0, area.x1),
+                drag.current.y.clamp(area.y0, area.y1),
+            );
+            if (current - last).hypot() >= LEAST_STEP {
+                corners.push(current);
             }
             let lasso_drag = LassoDrag {
                 lasso: Lasso::new(corners.iter().copied()),
