@@ -272,6 +272,29 @@ pub fn brown_teal(t: f64) -> Hsla {
     ramp(&STOPS, t)
 }
 
+/// Dark red through yellow to dark blue, for a [`Diverging`](crate::scale::Diverging) scale.
+///
+/// Run backward, as `spectral(1.0 - t)`, it is the ramp of a scatter plot
+/// colored by density: blue where points are few and red where they crowd.
+///
+/// # Examples
+///
+/// ```
+/// use gpui::{Hsla, rgb};
+/// use gpui_vis::palette::spectral;
+///
+/// assert_eq!(spectral(0.0), Hsla::from(rgb(0x9e0142)));
+/// assert_eq!(spectral(0.5), Hsla::from(rgb(0xffffbf)));
+/// assert_eq!(spectral(1.0), Hsla::from(rgb(0x5e4fa2)));
+/// ```
+pub fn spectral(t: f64) -> Hsla {
+    const STOPS: [u32; 11] = [
+        0x9e0142, 0xd53e4f, 0xf46d43, 0xfdae61, 0xfee08b, 0xffffbf, 0xe6f598, 0xabdda4, 0x66c2a5,
+        0x3288bd, 0x5e4fa2,
+    ];
+    ramp(&STOPS, t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

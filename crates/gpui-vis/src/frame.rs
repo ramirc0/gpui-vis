@@ -16,7 +16,7 @@ use crate::{
     Drag, Stroke, Theme,
     gesture::{Listener, Listeners, Wheel},
     path_cache::{Outline, PathCache},
-    raster::{Cells, Raster, Scratch},
+    raster::{Cells, Painting, Raster, Scratch, bgra},
 };
 
 /// The outlines a chart keeps between frames. A path that GPUI cannot build is kept as `None`.
@@ -441,6 +441,57 @@ impl<'a> Frame<'a> {
         let raster = Raster::of_dots(&coverage, fill, size, self.cx);
         self.cx.set_global(Scratch(coverage));
         raster
+    }
+
+    /// Returns an image of a disc of `radius` about each center, each in its own color.
+    ///
+    /// The discs are painted in the order given, a later one over an earlier
+    /// one, as dots drawn one by one are. Otherwise the image is that of
+    /// [`Frame::rasterized_dots`]: as large as this frame, as fine as the
+    /// window's pixels, and no slower to draw for more dots.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::{cell::RefCell, rc::Rc};
+    ///
+    /// use gpui_vis::{Raster, chart, palette, stats::Density2d};
+    ///
+    /// let points: Vec<(f64, f64)> = (0..100_000)
+    ///     .map(|step| (f64::from(step % 311), f64::from(step % 197)))
+    ///     .collect();
+    /// let density = Density2d::new(points.iter().copied(), 256).expect("points with spread");
+    /// let kept: Rc<RefCell<Option<Raster>>> = Rc::default();
+    /// let element = chart(move |frame| {
+    ///     let dots = points.iter().map(|point| (*point, palette::viridis(1e4 * density.at(*point))));
+    ///     let raster = kept
+    ///         .borrow_mut()
+    ///         .get_or_insert_with(|| frame.rasterized_colored_dots(dots, 1.5))
+    ///         .clone();
+    ///     frame.draw(&raster);
+    /// });
+    /// ```
+    pub fn rasterized_colored_dots(
+        &mut self,
+        dots: impl IntoIterator<Item = (impl Into<Point>, Hsla)>,
+        radius: f64,
+    ) -> Raster {
+        let scale = f64::from(self.window.scale_factor());
+        let (origin, size) = (self.area.origin(), self.area.size());
+        let pixels = |length: f64| {
+            if length.is_finite() {
+                (length * scale).ceil() as usize
+            } else {
+                0
+            }
+        };
+        let mut painting = Painting::new(pixels(size.width), pixels(size.height));
+        let in_pixels = |center: Point| ((center - origin) * scale).to_point();
+        let dots = dots
+            .into_iter()
+            .map(|(center, color)| (in_pixels(center.into()), bgra(color)));
+        painting.add_discs(dots, radius * scale);
+        Raster::of_painting(painting, size, self.cx)
     }
 
     /// Returns an image of `cells` stretched over `over`, a rectangle in this frame's coordinates.
@@ -1363,6 +1414,35 @@ mod tests {
         assert_eq!(pixel(125.0, 25.0), [0, 0, 255, 255]);
         assert_eq!(pixel(175.0, 25.0), [255, 0, 0, 255]);
         assert_eq!(pixel(125.0, 75.0), [255, 0, 0, 255]);
+    }
+
+    #[gpui::test]
+    fn rasterized_colored_dots_keep_each_color_and_the_order(cx: &mut TestAppContext) {
+        let mut scale = 0.0;
+        let recording = record(cx, |frame| {
+            scale = frame.window.scale_factor();
+            let dots = [
+                ((50.0, 50.0), red()),
+                ((150.0, 50.0), red()),
+                ((150.0, 50.0), gpui::blue()),
+            ];
+            let raster = frame.rasterized_colored_dots(dots, 4.0);
+            frame.draw(&raster);
+        });
+        let [(raster, area)] = &recording.images()[..] else {
+            panic!("expected one image");
+        };
+        assert_eq!(*area, Rect::new(0.0, 0.0, 200.0, 100.0));
+        let image = raster.image();
+        let columns = (200.0 * scale) as usize;
+        let pixel = |x: f32, y: f32| {
+            let cell = (y * scale) as usize * columns + (x * scale) as usize;
+            let bytes = image.as_bytes(0).expect("one frame");
+            [0, 1, 2, 3].map(|channel| bytes[4 * cell + channel])
+        };
+        assert_eq!(pixel(50.0, 50.0), [0, 0, 255, 255]);
+        assert_eq!(pixel(150.0, 50.0), [255, 0, 0, 255]);
+        assert_eq!(pixel(100.0, 50.0), [0; 4]);
     }
 
     #[gpui::test]

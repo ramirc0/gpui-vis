@@ -1,11 +1,12 @@
 //! Marks painted as one image, for charts with more marks than pixels.
 //!
-//! [`Coverage`] counts the dots over each pixel and [`Cells`] holds a grid of colors. [`Raster`] is the image made of either.
+//! [`Coverage`] counts the dots over each pixel, [`Painting`] gives each dot a color and [`Cells`]
+//! holds a grid of colors. [`Raster`] is the image made of any of them.
 
 use std::{cell::RefCell, num::NonZero, ops::Range, rc::Rc, sync::Arc, thread};
 
 use gpui::{App, Global, Hsla, RenderImage, Rgba};
-pub use gpui_vis_layout::raster::Coverage;
+pub use gpui_vis_layout::raster::{Coverage, Painting};
 use image::{Frame as ImageFrame, RgbaImage};
 use kurbo::{Rect, Size};
 
@@ -146,6 +147,12 @@ impl Raster {
         }
     }
 
+    /// Returns `painting` as an image that draws `size` large. Its colors are blue, green, red and opacity.
+    pub(crate) fn of_painting(painting: Painting, size: Size, cx: &mut App) -> Self {
+        let (columns, rows) = (painting.columns(), painting.rows());
+        Self::of_bytes(columns, rows, painting.into_pixels(), size, cx)
+    }
+
     /// Returns an image of `columns` by `rows` pixels that shows `cells` stretched over `over`.
     ///
     /// `over` is in pixels of the image. A pixel takes the mean color of the
@@ -271,11 +278,6 @@ impl Cells {
     /// assert_eq!((cells.columns(), cells.rows()), (2, 2));
     /// ```
     pub fn new(columns: usize, colors: impl IntoIterator<Item = Hsla>) -> Self {
-        let byte = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let bgra = |color: Hsla| {
-            let color = Rgba::from(color);
-            [byte(color.b), byte(color.g), byte(color.r), byte(color.a)]
-        };
         let mut colors: Vec<[u8; 4]> = colors.into_iter().map(bgra).collect();
         let rows = colors.len().checked_div(columns).unwrap_or(0);
         colors.truncate(columns * rows);
@@ -332,6 +334,13 @@ impl Cells {
         }
         sums.map(|sum| ((sum + count / 2) / count) as u8)
     }
+}
+
+/// Returns `color` as blue, green, red and opacity, the byte order of a GPUI image.
+pub(crate) fn bgra(color: Hsla) -> [u8; 4] {
+    let byte = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let color = Rgba::from(color);
+    [byte(color.b), byte(color.g), byte(color.r), byte(color.a)]
 }
 
 /// Returns, for each of `pixels` pixels, the cells it touches along one axis.
