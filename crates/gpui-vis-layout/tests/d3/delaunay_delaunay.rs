@@ -11,7 +11,10 @@
 //! `src/delaunay.rs`. Those on `circumcenters` and `vectors` are unit tests in
 //! `src/delaunay/voronoi.rs`.
 
-use gpui_vis_layout::{delaunay::Delaunay, kurbo::Point};
+use gpui_vis_layout::{
+    delaunay::Delaunay,
+    kurbo::{Point, Rect},
+};
 
 use crate::support::assert_path;
 
@@ -42,6 +45,30 @@ fn new_handles_coincident_points() {
     assert_eq!(delaunay.neighbors(1), [2, 0]);
     assert_eq!(delaunay.neighbors(2), [0, 1]);
     assert_eq!(delaunay.neighbors(3), []);
+}
+
+#[test]
+fn voronoi_for_zero_points_draws_nothing() {
+    let delaunay = Delaunay::new([(0.0, 0.0); 0]);
+    let voronoi = delaunay.voronoi(Rect::new(-1.0, -1.0, 2.0, 2.0));
+    assert!(voronoi.path().is_empty());
+}
+
+#[test]
+fn voronoi_for_one_point_returns_the_bounding_rectangle() {
+    let delaunay = Delaunay::new([(0.0, 0.0)]);
+    let voronoi = delaunay.voronoi(Rect::new(-1.0, -1.0, 2.0, 2.0));
+    assert_path(&voronoi.cell(0).unwrap(), "M2,-1L2,2L-1,2L-1,-1Z");
+    assert!(voronoi.path().is_empty());
+}
+
+#[test]
+fn voronoi_for_two_points() {
+    let delaunay = Delaunay::new([(0.0, 0.0), (1.0, 0.0), (1.0, 0.0), (1.0, 0.0)]);
+    let voronoi = delaunay.voronoi(Rect::new(-1.0, -1.0, 2.0, 2.0));
+    assert_path(&voronoi.cell(0).unwrap(), "M-1,2L-1,-1L0.5,-1L0.5,2Z");
+    assert_eq!(find(&delaunay, -1.0, 0.0), Some(0));
+    assert_eq!(find(&delaunay, 2.0, 0.0), Some(1));
 }
 
 #[test]

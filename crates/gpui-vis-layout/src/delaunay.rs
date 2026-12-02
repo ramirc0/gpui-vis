@@ -1,10 +1,15 @@
 //! Delaunay triangulations, after d3-delaunay.
 //!
 //! A triangulation answers which point is nearest to a position without
-//! measuring every point, and which points are next to each other.
+//! measuring every point, and which points are next to each other. Its
+//! Voronoi diagram gives each point the region closest to it.
+
+mod voronoi;
 
 use delaunator::{EMPTY, next_halfedge, triangulate};
 use kurbo::{BezPath, Point};
+
+pub use voronoi::Voronoi;
 
 /// The Delaunay triangulation of a set of points.
 ///
