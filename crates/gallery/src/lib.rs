@@ -35,6 +35,8 @@ pub enum Pointer {
     Hover(f32, f32),
     /// Presses the left button at the first position and moves to the second. The screenshot is `<name>-drag.png`.
     Drag((f32, f32), (f32, f32)),
+    /// Presses the left button at the first position and moves through the others. The screenshot is `<name>-drag.png`.
+    Trace(&'static [(f32, f32)]),
     /// Scrolls up at a position by a number of pixels. The screenshot is `<name>-scroll.png`.
     Scroll((f32, f32), f32),
 }
@@ -226,6 +228,18 @@ pub fn examples() -> Vec<Example> {
             name: "network",
             open: examples::network::open,
             pointer: Pointer::Hover(410.0, 270.0),
+        },
+        Example {
+            name: "lasso",
+            open: examples::lasso::open,
+            pointer: Pointer::Trace(&[
+                (150.0, 110.0),
+                (270.0, 100.0),
+                (310.0, 210.0),
+                (250.0, 300.0),
+                (140.0, 280.0),
+                (110.0, 190.0),
+            ]),
         },
         Example {
             name: "cloud",

@@ -159,6 +159,29 @@ fn action(pointer: Pointer, step: usize) -> (&'static str, Vec<PlatformInput>) {
                 vec![press.to_platform_input(), pull.to_platform_input()],
             )
         }
+        Pointer::Trace(path) => {
+            let mut events = Vec::new();
+            for (place, position) in path.iter().enumerate() {
+                let last = place + 1 == path.len();
+                let nudged = (position.0 + if last { nudge } else { 0.0 }, position.1);
+                events.push(match place {
+                    0 => MouseDownEvent {
+                        position: at(*position),
+                        button: MouseButton::Left,
+                        click_count: 1,
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    _ => MouseMoveEvent {
+                        position: at(nudged),
+                        pressed_button: left,
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                });
+            }
+            ("-drag", events)
+        }
         Pointer::Scroll(position, pixels) => {
             let turn = ScrollEvent {
                 position: at(position),

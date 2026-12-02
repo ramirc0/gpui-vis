@@ -20,6 +20,7 @@ pub mod edges;
 pub mod glyphs;
 pub mod grouped;
 pub mod heatmap;
+pub mod lasso;
 pub mod legend;
 pub mod line;
 pub mod links;

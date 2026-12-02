@@ -242,35 +242,44 @@ pub fn clustered_points(count: usize) -> Rc<[(f64, f64)]> {
 }
 
 /// Returns `count` points along the Rössler attractor, seen from above and scaled to span -1 to 1.
+pub fn roessler_attractor(count: usize) -> Rc<[(f64, f64)]> {
+    let seen_from_above = |point: [f64; 3]| (point[0], point[1]);
+    roessler_trajectory(count)
+        .into_iter()
+        .map(seen_from_above)
+        .collect()
+}
+
+/// Returns `count` points along the Rössler attractor as x, y and z, each scaled to span -1 to 1.
 ///
 /// The steps and the starting point are those of jupyter-scatter's example
 /// notebook, which took them from Ricky Reusser's "Selecting the Right
 /// Opacity for 2D Point Clouds".
-pub fn roessler_attractor(count: usize) -> Rc<[(f64, f64)]> {
+pub fn roessler_trajectory(count: usize) -> Vec<[f64; 3]> {
     let (a, b, c, step) = (0.2, 0.2, 5.7, 0.006);
     let slope = |(x, y, z): (f64, f64, f64)| (-y - z, x + a * y, b + z * (x - c));
     let moved = |(x, y, z): (f64, f64, f64), (dx, dy, dz): (f64, f64, f64), by: f64| {
         (x + by * dx, y + by * dy, z + by * dz)
     };
     let mut at = (2.644838333129883, 4.060488700866699, 2.8982460498809814);
-    let mut points: Vec<(f64, f64)> = (0..count)
+    let mut points: Vec<[f64; 3]> = (0..count)
         .map(|_| {
             // The midpoint method: the slope half a step ahead carries the whole step.
             let halfway = moved(at, slope(at), 0.5 * step);
             at = moved(at, slope(halfway), step);
-            (at.0, at.1)
+            [at.0, at.1, at.2]
         })
         .collect();
-    let widened = |extent: (f64, f64), value: f64| (extent.0.min(value), extent.1.max(value));
-    let nothing = (f64::INFINITY, f64::NEG_INFINITY);
-    let (x, y) = points.iter().fold((nothing, nothing), |(x, y), point| {
-        (widened(x, point.0), widened(y, point.1))
-    });
-    for point in &mut points {
-        point.0 = (point.0 - x.0) / ((x.1 - x.0) / 2.0) - 1.0;
-        point.1 = (point.1 - y.0) / ((y.1 - y.0) / 2.0) - 1.0;
+    for axis in 0..3 {
+        let nothing = (f64::INFINITY, f64::NEG_INFINITY);
+        let (least, greatest) = points.iter().fold(nothing, |extent, point| {
+            (extent.0.min(point[axis]), extent.1.max(point[axis]))
+        });
+        for point in &mut points {
+            point[axis] = (point[axis] - least) / ((greatest - least) / 2.0) - 1.0;
+        }
     }
-    points.into()
+    points
 }
 
 /// Returns a grid of `columns` by `rows` invented values from 0 to 1, row by row.
