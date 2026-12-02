@@ -42,7 +42,7 @@ pub use annotation::Annotation;
 pub use chart::{Chart, chart};
 pub use frame::{Draw, Frame, Margin};
 pub use gesture::Drag;
-pub use gpui_vis_layout::search::{nearest, nearest_point};
+pub use gpui_vis_layout::search::{PointGrid, nearest, nearest_point};
 pub use gpui_vis_layout::shape::Curve;
 pub use gpui_vis_layout::{
     bin, chord, cloud, delaunay, format, hierarchy, jiff, sankey, scale, shape, stats,

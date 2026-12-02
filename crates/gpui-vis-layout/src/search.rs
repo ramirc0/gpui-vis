@@ -1,6 +1,6 @@
-//! Finding the datum nearest to a position, for hover.
+//! Finding the datum nearest to a position, for hover, and the points inside an area.
 
-use kurbo::Point;
+use kurbo::{Point, Rect};
 
 /// Returns the index of the element whose position is closest to `target`.
 ///
@@ -62,6 +62,173 @@ pub fn nearest_point<P: Into<Point> + Copy>(points: &[P], to: Point, within: f64
     closest
 }
 
+/// Points sorted into a grid of cells, to find those inside an area without a look at the rest.
+///
+/// A chart of a million points that has zoomed in shows a small share of
+/// them. With a `PointGrid` its work follows that share: it draws and
+/// searches the points of the cells in view.
+///
+/// # Examples
+///
+/// ```
+/// use gpui_vis_layout::{kurbo::Rect, search::PointGrid};
+///
+/// let points = [(0.0, 0.0), (9.0, 9.0), (1.0, 0.5), (5.0, 5.0)];
+/// let grid = PointGrid::new(points, 10);
+/// assert_eq!(grid.indices_near(Rect::new(0.0, 0.0, 2.0, 2.0)), [0, 2]);
+/// assert_eq!(grid.indices_near(Rect::new(-9.0, -9.0, 99.0, 99.0)), [0, 1, 2, 3]);
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct PointGrid {
+    /// The least and greatest coordinates of the points.
+    bounds: Rect,
+    /// The number of cells along each axis.
+    side: usize,
+    /// The number of points, the ones that are not finite included.
+    count: usize,
+    /// Where each cell's indices start in `sorted`, row by row, and where the last cell's end.
+    starts: Vec<u32>,
+    /// The indices of the points, cell by cell, ascending inside a cell.
+    sorted: Vec<u32>,
+}
+
+impl PointGrid {
+    /// Sorts `points` into `side` by `side` cells over their extent.
+    ///
+    /// Points with a non-finite coordinate are left out. About as many
+    /// cells as a chart has distinct places serves well, such as a `side`
+    /// of 256. Zero cells count as one.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there are more points than `u32::MAX`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::{kurbo::Rect, search::PointGrid};
+    ///
+    /// let grid = PointGrid::new([(0.0, 0.0), (f64::NAN, 1.0), (4.0, 2.0)], 16);
+    /// assert_eq!(grid.indices_near(Rect::new(-1.0, -1.0, 5.0, 3.0)), [0, 2]);
+    /// ```
+    pub fn new(points: impl IntoIterator<Item = impl Into<Point>>, side: usize) -> Self {
+        let side = side.max(1);
+        let points: Vec<Point> = points.into_iter().map(Into::into).collect();
+        assert!(
+            u32::try_from(points.len()).is_ok(),
+            "too many points for a PointGrid"
+        );
+        let finite = || points.iter().filter(|point| point.is_finite());
+        let nothing = Rect::new(
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        );
+        let bounds = finite().fold(nothing, |bounds, point| {
+            let (least, greatest) = (bounds.origin(), Point::new(bounds.x1, bounds.y1));
+            let least = Point::new(least.x.min(point.x), least.y.min(point.y));
+            let greatest = Point::new(greatest.x.max(point.x), greatest.y.max(point.y));
+            Rect::from_points(least, greatest)
+        });
+        let mut grid = Self {
+            bounds,
+            side,
+            count: points.len(),
+            starts: vec![0; side * side + 1],
+            sorted: Vec::new(),
+        };
+        // A counting sort: count each cell, turn the counts into starts, then place each index.
+        for point in finite() {
+            let cell = grid.cell_of(*point);
+            grid.starts[cell + 1] += 1;
+        }
+        for cell in 0..side * side {
+            grid.starts[cell + 1] += grid.starts[cell];
+        }
+        let mut next = grid.starts.clone();
+        grid.sorted = vec![0; *grid.starts.last().unwrap_or(&0) as usize];
+        for (index, point) in points
+            .iter()
+            .enumerate()
+            .filter(|(_, point)| point.is_finite())
+        {
+            let cell = grid.cell_of(*point);
+            grid.sorted[next[cell] as usize] = index as u32;
+            next[cell] += 1;
+        }
+        grid
+    }
+
+    /// Returns the indices of the points in every cell that `area` touches, ascending.
+    ///
+    /// Every point inside `area` is among them, and so are some just outside
+    /// it, up to a cell away. The indices are in the order the points were
+    /// given, which a chart that draws later points over earlier ones needs.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::{kurbo::Rect, search::PointGrid};
+    ///
+    /// let points = (0..100).map(|step| (f64::from(step % 10), f64::from(step / 10)));
+    /// let grid = PointGrid::new(points, 10);
+    /// let corner = grid.indices_near(Rect::new(0.0, 0.0, 1.5, 0.5));
+    /// assert_eq!(corner, [0, 1]);
+    /// ```
+    pub fn indices_near(&self, area: Rect) -> Vec<usize> {
+        let area = area.abs();
+        if self.sorted.is_empty() || !area.is_finite() {
+            return Vec::new();
+        }
+        let covers =
+            |from: f64, to: f64, least: f64, greatest: f64| from <= least && to >= greatest;
+        let all = covers(area.x0, area.x1, self.bounds.x0, self.bounds.x1)
+            && covers(area.y0, area.y1, self.bounds.y0, self.bounds.y1);
+        if all && self.sorted.len() == self.count {
+            return (0..self.count).collect();
+        }
+        let misses = area.x1 < self.bounds.x0
+            || area.x0 > self.bounds.x1
+            || area.y1 < self.bounds.y0
+            || area.y0 > self.bounds.y1;
+        if misses {
+            return Vec::new();
+        }
+        let (first_column, first_row) = self.column_and_row(Point::new(area.x0, area.y0));
+        let (last_column, last_row) = self.column_and_row(Point::new(area.x1, area.y1));
+        let mut indices = Vec::new();
+        for row in first_row..=last_row {
+            let first = self.starts[row * self.side + first_column] as usize;
+            let end = self.starts[row * self.side + last_column + 1] as usize;
+            indices.extend(self.sorted[first..end].iter().map(|index| *index as usize));
+        }
+        indices.sort_unstable();
+        indices
+    }
+
+    /// Returns the column and row of the cell that holds `point`, or the nearest cell to it.
+    fn column_and_row(&self, point: Point) -> (usize, usize) {
+        let along = |at: f64, least: f64, length: f64| {
+            let share = if length > 0.0 {
+                (at - least) / length
+            } else {
+                0.0
+            };
+            ((share * self.side as f64) as usize).min(self.side - 1)
+        };
+        (
+            along(point.x, self.bounds.x0, self.bounds.width()),
+            along(point.y, self.bounds.y0, self.bounds.height()),
+        )
+    }
+
+    fn cell_of(&self, point: Point) -> usize {
+        let (column, row) = self.column_and_row(point);
+        row * self.side + column
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,5 +282,68 @@ mod tests {
             nearest_point(&points, Point::new(0.0, 0.0), f64::INFINITY),
             Some(1)
         );
+    }
+
+    fn scattered(count: usize) -> Vec<(f64, f64)> {
+        let place = |step: usize| {
+            let turn = step as f64 * 0.618_033_988_75;
+            (
+                turn.sin() * (step % 97) as f64,
+                turn.cos() * (step % 89) as f64,
+            )
+        };
+        (0..count).map(place).collect()
+    }
+
+    #[test]
+    fn the_points_near_an_area_hold_every_point_inside_it_in_order() {
+        let points = scattered(5000);
+        let grid = PointGrid::new(points.iter().copied(), 32);
+        for area in [
+            Rect::new(-10.0, -10.0, 10.0, 10.0),
+            Rect::new(20.0, -80.0, 90.0, -30.0),
+            Rect::new(-200.0, 0.0, 0.0, 200.0),
+            Rect::new(3.0, 3.0, 3.5, 3.5),
+        ] {
+            let near = grid.indices_near(area);
+            assert!(near.is_sorted());
+            let inside = |index: &usize| area.contains(Point::from(points[*index]));
+            let expected: Vec<usize> = (0..points.len()).filter(inside).collect();
+            assert!(
+                expected
+                    .iter()
+                    .all(|index| near.binary_search(index).is_ok())
+            );
+            assert!(near.len() < points.len());
+        }
+    }
+
+    #[test]
+    fn an_area_over_all_points_gives_all_and_one_beside_them_none() {
+        let points = scattered(500);
+        let grid = PointGrid::new(points.iter().copied(), 8);
+        let all = grid.indices_near(Rect::new(-1e3, -1e3, 1e3, 1e3));
+        assert_eq!(all, (0..500).collect::<Vec<_>>());
+        assert_eq!(grid.indices_near(Rect::new(500.0, 0.0, 600.0, 10.0)), []);
+        assert_eq!(grid.indices_near(Rect::new(f64::NAN, 0.0, 600.0, 10.0)), []);
+    }
+
+    #[test]
+    fn points_that_are_not_finite_or_all_alike_are_handled() {
+        let gapped = [
+            (1.0, 1.0),
+            (f64::NAN, 2.0),
+            (3.0, f64::INFINITY),
+            (4.0, 4.0),
+        ];
+        let grid = PointGrid::new(gapped, 4);
+        assert_eq!(grid.indices_near(Rect::new(0.0, 0.0, 9.0, 9.0)), [0, 3]);
+        let alike = PointGrid::new([(2.0, 2.0); 5], 4);
+        assert_eq!(
+            alike.indices_near(Rect::new(1.0, 1.0, 3.0, 3.0)),
+            [0, 1, 2, 3, 4]
+        );
+        let none = PointGrid::new(Vec::<(f64, f64)>::new(), 0);
+        assert_eq!(none.indices_near(Rect::new(0.0, 0.0, 1.0, 1.0)), []);
     }
 }

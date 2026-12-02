@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Flows: sankey and chord layouts.
   - Statistics: bins, quantiles, box summaries, density curves and `stats::Density2d`, the 2D density of R's `MASS::kde2d`.
   - Delaunay triangulation and Voronoi cells.
+  - `search::PointGrid`, which finds the points near an area without a look at the rest.
   - Zoom transforms and a one-dimensional brush.
   - `raster::Coverage`, `raster::Painting` and `raster::Cells`, which make the pixels of dots and of grids of cells without a window.
   - A word cloud of rectangles after d3-cloud.

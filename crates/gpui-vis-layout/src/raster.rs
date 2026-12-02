@@ -386,7 +386,11 @@ impl Painting {
         });
     }
 
-    /// Returns the pixels row by row, four bytes each, the top row first.
+    /// Returns the painting with its last step done, so that [`Painting::into_pixels`] costs nothing.
+    ///
+    /// The step is a pass over every pixel that discs were painted on. A
+    /// chart that makes its painting on another thread calls this there, and
+    /// the thread that draws only hands the pixels on.
     ///
     /// # Examples
     ///
@@ -395,9 +399,10 @@ impl Painting {
     ///
     /// let mut painting = Painting::new(2, 1);
     /// painting.add_discs([((1.5, 0.5), [200, 100, 50, 255])], 0.75);
-    /// assert_eq!(painting.into_pixels()[4..], [200, 100, 50, 255]);
+    /// let pixels = painting.clone().into_pixels();
+    /// assert_eq!(painting.finished().into_pixels(), pixels);
     /// ```
-    pub fn into_pixels(mut self) -> Vec<u8> {
+    pub fn finished(mut self) -> Self {
         let scaled = if self.scaled {
             &mut self.pixels[..]
         } else {
@@ -411,7 +416,23 @@ impl Painting {
                 *pixel = [whole(pixel[0]), whole(pixel[1]), whole(pixel[2]), pixel[3]];
             }
         }
-        self.pixels
+        self.scaled = false;
+        self
+    }
+
+    /// Returns the pixels row by row, four bytes each, the top row first.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::Painting;
+    ///
+    /// let mut painting = Painting::new(2, 1);
+    /// painting.add_discs([((1.5, 0.5), [200, 100, 50, 255])], 0.75);
+    /// assert_eq!(painting.into_pixels()[4..], [200, 100, 50, 255]);
+    /// ```
+    pub fn into_pixels(self) -> Vec<u8> {
+        self.finished().pixels
     }
 }
 
@@ -1003,6 +1024,17 @@ mod tests {
                 .into_pixels(),
             [0; 8]
         );
+    }
+
+    #[test]
+    fn a_finished_painting_can_be_painted_on_again() {
+        let mut painting = Painting::new(9, 1);
+        painting.add_discs([((1.5, 0.5), [200, 100, 0, 255])], 1.0);
+        let mut again = painting.clone().finished();
+        let more = [((7.5, 0.5), [0, 0, 250, 255])];
+        painting.add_discs(more, 1.0);
+        again.add_discs(more, 1.0);
+        assert_eq!(again.into_pixels(), painting.into_pixels());
     }
 
     #[test]
