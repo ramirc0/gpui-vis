@@ -108,6 +108,43 @@ impl Transform {
             .translated(-held.x, -held.y)
     }
 
+    /// Returns this transform, or the nearest one whose scale lies from `least` to `most`.
+    ///
+    /// `from` is the transform this one was stepped from, by a wheel or a
+    /// pinch. A step past a limit is cut short about the same point, so the
+    /// view stops at the limit with the pointer's content still under it. A
+    /// listener that turned such a step down instead would stop short of the
+    /// limit, by up to a whole step, and a fast wheel takes large steps.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::{kurbo::Point, zoom::Transform};
+    ///
+    /// let pointer = Point::new(100.0, 50.0);
+    /// let from = Transform { scale: 8.0, x: -30.0, y: 12.0 };
+    /// let far = from.scaled_about(pointer, 4.0);
+    /// let held = far.limited(from, 0.5, 10.0);
+    /// assert_eq!(held.scale, 10.0);
+    /// let moved = held.invert(pointer) - from.invert(pointer);
+    /// assert!(moved.hypot() < 1e-9);
+    /// assert_eq!(from.scaled_about(pointer, 1.1).limited(from, 0.5, 10.0).scale, 8.8);
+    /// ```
+    #[must_use]
+    pub fn limited(self, from: Self, least: f64, most: f64) -> Self {
+        let scale = self.scale.clamp(least, most);
+        let grown = self.scale / from.scale;
+        if scale == self.scale || grown == 1.0 || !grown.is_finite() {
+            return Self { scale, ..self };
+        }
+        // The point on screen that the step from `from` held still.
+        let held = Point::new(
+            (self.x - from.x * grown) / (1.0 - grown),
+            (self.y - from.y * grown) / (1.0 - grown),
+        );
+        from.scaled_about(held, scale / from.scale)
+    }
+
     /// Returns where the transform puts `point`.
     ///
     /// # Examples
@@ -203,5 +240,35 @@ mod tests {
         let y = Linear::new([0.0, 10.0], (100.0, 0.0));
         let zoom = Transform::IDENTITY.scaled_about((0.0, 100.0), 2.0);
         assert_eq!(zoom.rescale_y(&y), (0.0, 5.0));
+    }
+
+    #[test]
+    fn a_step_past_a_limit_stops_at_it_about_the_same_point() {
+        let from = Transform {
+            scale: 2.0,
+            x: 40.0,
+            y: -15.0,
+        };
+        let pointer = Point::new(320.0, 180.0);
+        for (factor, expected) in [(100.0, 16.0), (0.001, 0.5), (1.5, 3.0), (0.5, 1.0)] {
+            let limited = from.scaled_about(pointer, factor).limited(from, 0.5, 16.0);
+            assert!((limited.scale - expected).abs() < 1e-12, "factor {factor}");
+            assert!((limited.invert(pointer) - from.invert(pointer)).hypot() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_pan_is_not_changed_by_the_limits_of_scale() {
+        let from = Transform {
+            scale: 4.0,
+            x: 0.0,
+            y: 0.0,
+        };
+        let panned = Transform {
+            x: 250.0,
+            y: -80.0,
+            ..from
+        };
+        assert_eq!(panned.limited(from, 0.5, 16.0), panned);
     }
 }
