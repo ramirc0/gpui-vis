@@ -2,12 +2,15 @@
 //!
 //! The dots are one image. A pointer move draws the same image. While a zoom or a pan lasts, the page
 //! stretches the image it has, and it makes a sharp one when the view rests.
+//!
+//! The heat scatter page colors each dot by how dense the points are around it.
 
 use std::{cell::RefCell, rc::Rc};
 
-use gpui::{AnyView, App, AppContext, Context, IntoElement, Render, Task, Window};
+use gpui::{AnyView, App, AppContext, Context, Hsla, IntoElement, Render, Task, Window};
 use gpui_vis::{
-    Circle, Margin, Point, Raster, axis, chart, grid, nearest_point, scale, zoom::Transform,
+    Circle, Margin, Point, Raster, axis, chart, grid, nearest_point, palette, scale,
+    stats::Density2d, zoom::Transform,
 };
 
 use crate::{
@@ -26,13 +29,21 @@ struct BenchmarkDotsExample {
     points: Rc<[(f64, f64)]>,
     /// The least and greatest x, then y, found once because the points are many.
     extent: ((f64, f64), (f64, f64)),
-    /// How opaque one dot is.
-    opacity: f32,
+    look: Look,
     zoom: Transform,
     /// Whether the view has held still since the zoom last changed.
     rested: bool,
     rest: Option<Task<()>>,
     drawn: Rc<RefCell<Option<Drawn>>>,
+}
+
+/// How the dots are filled.
+#[derive(Clone)]
+enum Look {
+    /// One color, this opaque. Dots that overlap darken.
+    Plain(f32),
+    /// A color per point, by the density around it. Later dots cover earlier ones.
+    Heat(Rc<[Hsla]>),
 }
 
 /// The dots as last drawn.
@@ -47,15 +58,34 @@ struct Drawn {
 
 /// Opens the page with two loose clusters.
 pub fn open(cx: &mut App) -> AnyView {
-    opened(clustered_points(1_000_000), 0.15, cx)
+    opened(clustered_points(1_000_000), Look::Plain(0.15), cx)
 }
 
 /// Opens the page with the Rössler attractor, the example of jupyter-scatter.
 pub fn open_roessler(cx: &mut App) -> AnyView {
-    opened(roessler_attractor(1_000_000), 0.06, cx)
+    opened(roessler_attractor(1_000_000), Look::Plain(0.06), cx)
 }
 
-fn opened(points: Rc<[(f64, f64)]>, opacity: f32, cx: &mut App) -> AnyView {
+/// Opens the page as a heat scatter: each dot takes the color of the density at its place.
+///
+/// The recipe is that of R's `MASS::kde2d` on 256 by 256 nodes, with a
+/// reversed Spectral ramp from the least to the greatest density of a point.
+pub fn open_heat(cx: &mut App) -> AnyView {
+    let points = clustered_points(1_000_000);
+    let density = Density2d::new(points.iter().copied(), 256);
+    let at = |point: &(f64, f64)| density.as_ref().map_or(0.0, |density| density.at(*point));
+    let densities: Vec<f64> = points.iter().map(at).collect();
+    let (least, greatest) = densities
+        .iter()
+        .fold((f64::INFINITY, 0.0f64), |(least, greatest), density| {
+            (least.min(*density), greatest.max(*density))
+        });
+    let color = |density: &f64| palette::spectral(1.0 - (density - least) / (greatest - least));
+    let colors = densities.iter().map(color).collect();
+    opened(points, Look::Heat(colors), cx)
+}
+
+fn opened(points: Rc<[(f64, f64)]>, look: Look, cx: &mut App) -> AnyView {
     let widened = |extent: (f64, f64), value: f64| (extent.0.min(value), extent.1.max(value));
     let nothing = (f64::INFINITY, f64::NEG_INFINITY);
     let extent = points.iter().fold((nothing, nothing), |(x, y), point| {
@@ -64,7 +94,7 @@ fn opened(points: Rc<[(f64, f64)]>, opacity: f32, cx: &mut App) -> AnyView {
     let example = BenchmarkDotsExample {
         points,
         extent,
-        opacity,
+        look,
         zoom: Transform::IDENTITY,
         rested: true,
         rest: None,
@@ -76,7 +106,7 @@ fn opened(points: Rc<[(f64, f64)]>, opacity: f32, cx: &mut App) -> AnyView {
 impl Render for BenchmarkDotsExample {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (points, extent, zoom) = (self.points.clone(), self.extent, self.zoom);
-        let (opacity, rested, drawn) = (self.opacity, self.rested, self.drawn.clone());
+        let (look, rested, drawn) = (self.look.clone(), self.rested, self.drawn.clone());
         let on_zoom = cx.listener(|this, next: &Transform, _, cx| {
             if (0.5..=400.0).contains(&next.scale) {
                 this.zoom = *next;
@@ -122,8 +152,14 @@ impl Render for BenchmarkDotsExample {
                 .unwrap_or_else(|| {
                     let place = |point: &(f64, f64)| Point::new(x.at(point.0), y.at(point.1));
                     let dots: Rc<[Point]> = points.iter().map(place).collect();
-                    let fill = blue.opacity(opacity);
-                    let raster = plot.rasterized_dots(dots.iter().copied(), radius, fill);
+                    let centers = dots.iter().copied();
+                    let raster = match &look {
+                        Look::Plain(opacity) => {
+                            plot.rasterized_dots(centers, radius, blue.opacity(*opacity))
+                        }
+                        Look::Heat(colors) => plot
+                            .rasterized_colored_dots(centers.zip(colors.iter().copied()), radius),
+                    };
                     let made = Drawn {
                         made_for: (zoom, size),
                         dots,
