@@ -1,5 +1,6 @@
 //! Scales, shape generators and layouts that turn data into geometry.
 
+pub mod bin;
 pub mod brush;
 pub mod chord;
 pub mod delaunay;

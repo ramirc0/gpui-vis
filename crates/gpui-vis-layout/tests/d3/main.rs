@@ -8,6 +8,7 @@
 
 mod support;
 
+mod array_bin;
 mod array_bisector;
 mod array_nice;
 mod array_quantile;
