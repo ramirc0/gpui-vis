@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-02
+
 ### Added
 
 - `gpui-vis-layout`, the math without GPUI. Each module is ported from d3 with d3's tests.
@@ -33,3 +35,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - `Frame::rasterized` turns pixels made on any thread into a `Raster`, and `Raster::stretched_over` draws an image at another size until the next one is ready.
   - The `palette::spectral` ramp. With `stats::Density2d` and colored dots it draws a scatter plot colored by density.
 - A gallery with one page per chart type, as a window or as PNG files.
+
+[Unreleased]: https://github.com/ramirc0/gpui-vis/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/ramirc0/gpui-vis/releases/tag/v0.1.0
