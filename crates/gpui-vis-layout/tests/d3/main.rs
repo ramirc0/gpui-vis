@@ -38,6 +38,7 @@ mod scale_pow;
 mod scale_quantile;
 mod scale_quantize;
 mod scale_radial;
+mod scale_sequential;
 mod scale_symlog;
 mod scale_threshold;
 mod scale_tick_format;
