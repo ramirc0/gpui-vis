@@ -19,6 +19,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::{Arc, Mutex},
+    time::Instant,
 };
 
 use gpui::{
@@ -39,6 +40,7 @@ use gpui_vis::{
 
 use crate::{
     data::{clustered_points, roessler_attractor},
+    pace::logs,
     zooming::{Marks, OnZoom, Refining, Shown, View, on_zoom_by_axis},
 };
 
@@ -78,19 +80,38 @@ struct BenchmarkDotsExample {
 struct Selection {
     count: usize,
     /// The selected points as dots of one color.
-    dots: Levels<[u8; 4]>,
+    look: Look,
 }
 
 impl Selection {
     /// Returns the points of `data` inside `lasso`, a polygon over the data. Returns `None` if it holds none.
+    ///
+    /// The points keep the order and the levels of the page's dots, so a
+    /// selection of millions costs one test per point and no sort.
     fn inside(lasso: &Lasso, data: &Data) -> Option<Self> {
-        let indices = lasso.indices_inside(&data.grid, &data.points);
-        let color = bgra(Theme::default().palette[2]);
-        let dots = indices.iter().map(|index| (data.points[*index], color));
-        (!indices.is_empty()).then(|| Self {
-            count: indices.len(),
-            dots: Levels::flat(dots).leveled(top_color),
-        })
+        let started = Instant::now();
+        let inside = |point: Point| lasso.contains(point);
+        let orange = Theme::default().palette[2];
+        let look = match &data.look {
+            Look::Plain { dots, .. } => Look::Plain {
+                color: bgra(orange.opacity(0.6)),
+                dots: Arc::new(dots.kept(inside, |weight| weight)),
+                counts: Arc::default(),
+            },
+            Look::Colored(dots, merged) => {
+                let color = bgra(orange);
+                Look::Colored(Arc::new(dots.kept(inside, |_| color)), *merged)
+            }
+        };
+        let count = match &look {
+            Look::Plain { dots, .. } => dots.len(),
+            Look::Colored(dots, _) => dots.len(),
+        };
+        if logs() {
+            let took = started.elapsed().as_secs_f64() * 1000.0;
+            eprintln!("selected {count} points in {took:.1} ms");
+        }
+        (count > 0).then_some(Self { count, look })
     }
 }
 
@@ -129,6 +150,32 @@ enum Look {
     /// A color per point. A dot covers the ones below it in the plot. With the
     /// points comes what gives the color of a dot that stands for a crowd.
     Colored(Arc<Levels<[u8; 4]>>, fn(&[[u8; 4]]) -> [u8; 4]),
+}
+
+impl Look {
+    /// Returns the dots as discs of `radius` pixels in an image of `size` pixels that spans `over`.
+    fn painted(&self, (columns, rows): (usize, usize), over: Rect, radius: f64) -> Painting {
+        match self {
+            Look::Plain {
+                color,
+                dots,
+                counts,
+            } => {
+                // One build runs at a time, so the lock is free.
+                let mut counts = counts
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                counts.reset(columns, rows);
+                counts.add_levels(dots, over, radius);
+                counts.painted(*color)
+            }
+            Look::Colored(dots, _) => {
+                let mut painting = Painting::new(columns, rows);
+                painting.add_levels(dots, over, radius);
+                painting.finished()
+            }
+        }
+    }
 }
 
 /// The pixels of one view. They are made on any thread.
@@ -279,9 +326,16 @@ fn opened(make: fn() -> Result<Data, String>, cx: &mut App) -> AnyView {
                         // The first picture does not wait for the levels of detail.
                         let flat = data.clone();
                         page.leveling = Some(cx.spawn(async move |page, cx| {
-                            let leveled = cx
-                                .background_executor()
-                                .spawn(async move { flat.leveled() });
+                            let leveled = cx.background_executor().spawn(async move {
+                                let started = Instant::now();
+                                let leveled = flat.leveled();
+                                if logs() {
+                                    let took = started.elapsed().as_secs_f64() * 1000.0;
+                                    let points = leveled.points.len();
+                                    eprintln!("made the levels of {points} points in {took:.1} ms");
+                                }
+                                leveled
+                            });
                             let leveled = leveled.await;
                             page.update(cx, |page, cx| {
                                 page.data = Some(leveled);
@@ -423,34 +477,13 @@ impl Data {
             y.invert(far.1),
         );
         let radius = radius(view.zoom) * pixels;
-        let painting = match &self.look {
-            Look::Plain {
-                color,
-                dots,
-                counts,
-            } => {
-                // One build runs at a time, so the lock is free.
-                let mut counts = counts
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                counts.reset(columns, rows);
-                counts.add_levels(dots, over, radius);
-                counts.painted(*color)
-            }
-            Look::Colored(dots, _) => {
-                let mut painting = Painting::new(columns, rows);
-                painting.add_levels(dots, over, radius);
-                painting.finished()
-            }
-        };
         let picked = selection.map(|selection| {
-            let mut painting = Painting::new(columns, rows);
-            painting.add_levels(&selection.dots, over, radius);
-            (selection, painting.finished())
+            let painting = selection.look.painted((columns, rows), over, radius);
+            (selection, painting)
         });
         Built {
             view,
-            dots: painting,
+            dots: self.look.painted((columns, rows), over, radius),
             picked,
         }
     }
