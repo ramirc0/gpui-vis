@@ -9,10 +9,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - `Drag::pressed_with` and `LassoDrag::pressed_with`, the modifier keys held when the button went down.
+- `raster::Levels::kept`, the part of the points that a test holds, with its levels. A selection of millions of points costs one test per point.
 
 ### Changed
 
 - A drag pressed with shift no longer pans in `Frame::on_zoom` and `Frame::on_zoom_along`, so a lasso can take it on the same frame.
+- `raster::Levels` makes its levels on as many threads as the rest of the raster code uses. It used to start one per level.
 
 ## [0.1.0] - 2026-12-02
 

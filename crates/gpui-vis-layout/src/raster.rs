@@ -1389,6 +1389,49 @@ impl<T> Dots<T> {
     }
 }
 
+impl<T: Copy + Send + Sync> Dots<T> {
+    /// Returns the dots that `keep` holds, in their order, each with what `carried` makes of what it carried.
+    fn kept<U: Send>(
+        &self,
+        keep: &(impl Fn(Point) -> bool + Sync),
+        carried: &(impl Fn(T) -> U + Sync),
+    ) -> Dots<U> {
+        let per_thread = self.len().div_ceil(threads()).max(DISCS_PER_THREAD);
+        let part = |from: usize| {
+            let to = (from + per_thread).min(self.len());
+            let (mut xs, mut ys, mut with) = (Vec::new(), Vec::new(), Vec::new());
+            for index in from..to {
+                if keep(Point::new(self.xs[index], self.ys[index])) {
+                    xs.push(self.xs[index]);
+                    ys.push(self.ys[index]);
+                    with.push(carried(self.carried[index]));
+                }
+            }
+            (xs, ys, with)
+        };
+        let part = &part;
+        let parts: Vec<_> = thread::scope(|scope| {
+            let starts = (0..self.len()).step_by(per_thread);
+            let parts: Vec<_> = starts.map(|from| scope.spawn(move || part(from))).collect();
+            let parts = parts.into_iter().map(|part| part.join());
+            parts
+                .map(|part| part.expect("the caller's closures do not panic"))
+                .collect()
+        });
+        let mut kept = Dots {
+            xs: Vec::new(),
+            ys: Vec::new(),
+            carried: Vec::new(),
+        };
+        for (xs, ys, with) in parts {
+            kept.xs.extend(xs);
+            kept.ys.extend(ys);
+            kept.carried.extend(with);
+        }
+        kept
+    }
+}
+
 /// Points with coarser stand-ins for the views in which they crowd.
 ///
 /// Twenty million dots take too long to paint one by one, and most of them
@@ -1451,6 +1494,46 @@ impl<T: Copy + Send + Sync> Levels<T> {
         Self {
             all: Dots::new(points),
             levels: Vec::new(),
+        }
+    }
+
+    /// Returns the points that `keep` holds, with their levels, each carrying what `carried` makes of what it carried.
+    ///
+    /// A selection is such a part: the points inside a lasso, in the color
+    /// of a selected dot. The levels are those of all the points with the
+    /// dots outside left out, so nothing is sorted and no level is made
+    /// again. A dot that stands for a crowd is kept by its own place, which
+    /// is off by less than a dot where the level is painted. The points
+    /// are tested on several threads.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `keep` or `carried` panics.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gpui_vis_layout::raster::Levels;
+    ///
+    /// let points = [(1.0, 9.0), (2.0, 3.0), (6.0, 4.0)];
+    /// let counted = Levels::flat(points.map(|point| (point, 1.0f32)));
+    /// let left = counted.kept(|point| point.x < 5.0, |_| [0, 0, 255, 255]);
+    /// assert_eq!(left.len(), 2);
+    /// ```
+    pub fn kept<U: Copy + Send + Sync>(
+        &self,
+        keep: impl Fn(Point) -> bool + Sync,
+        carried: impl Fn(T) -> U + Sync,
+    ) -> Levels<U> {
+        let part = |dots: &Dots<T>| dots.kept(&keep, &carried);
+        let level = |level: &Thinned<T>| Thinned {
+            cell: level.cell,
+            points: part(&level.points),
+            crowds: part(&level.crowds),
+        };
+        Levels {
+            all: part(&self.all),
+            levels: self.levels.iter().map(level).collect(),
         }
     }
 
@@ -1631,16 +1714,22 @@ impl<T: Copy + Send + Sync> Levels<T> {
             })
         };
         let level = &level;
-        let levels: Vec<Option<Thinned<T>>> = thread::scope(|scope| {
-            let shifts = 2 * (FINEST_GRID - FINEST_LEVEL)..=2 * (FINEST_GRID - COARSEST_LEVEL);
-            let made: Vec<_> = shifts
-                .rev()
-                .map(|shift| scope.spawn(move || level(shift)))
-                .collect();
-            let made = made.into_iter().map(|level| level.join());
-            made.map(|level| level.expect("the caller's merge does not panic"))
-                .collect()
-        });
+        let shifts = 2 * (FINEST_GRID - FINEST_LEVEL)..=2 * (FINEST_GRID - COARSEST_LEVEL);
+        let shifts: Vec<u32> = shifts.rev().collect();
+        // A thread per level at once took every core, the two for the window included.
+        let mut levels = Vec::new();
+        for together in shifts.chunks(threads()) {
+            let made: Vec<Option<Thinned<T>>> = thread::scope(|scope| {
+                let made: Vec<_> = together
+                    .iter()
+                    .map(|shift| scope.spawn(move || level(*shift)))
+                    .collect();
+                let made = made.into_iter().map(|level| level.join());
+                made.map(|level| level.expect("the caller's merge does not panic"))
+                    .collect()
+            });
+            levels.extend(made);
+        }
         levels.into_iter().map_while(|level| level).collect()
     }
 
@@ -2071,6 +2160,37 @@ mod tests {
     fn counted(points: &[Point]) -> Levels<f32> {
         let weighted = points.iter().map(|point| (*point, 1.0));
         Levels::of_at_least(0, weighted, Crowds::Added, |weights| weights.iter().sum())
+    }
+
+    #[test]
+    fn the_kept_part_has_the_points_and_the_levels_of_that_part() {
+        let points = scattered();
+        let levels = counted(&points);
+        assert!(!levels.levels.is_empty());
+        let left = |point: Point| point.x < 100.0;
+        let kept = levels.kept(left, |weight| 2.0 * weight);
+
+        let expected = points.iter().filter(|point| left(**point));
+        let expected = Dots::new(expected.map(|point| (*point, 2.0f32)));
+        assert_eq!(kept.all, expected);
+        assert_eq!(kept.levels.len(), levels.levels.len());
+        for (part, whole) in kept.levels.iter().zip(&levels.levels) {
+            assert_eq!(part.cell, whole.cell);
+            assert!(
+                part.points
+                    .xs
+                    .iter()
+                    .chain(&part.crowds.xs)
+                    .all(|x| *x < 100.0)
+            );
+            // A crowd keeps the weight of all its points, doubled as every weight is.
+            let weight = |dots: &Dots<f32>| dots.carried.iter().sum::<f32>();
+            let in_part = weight(&part.points) + weight(&part.crowds);
+            let of_whole = 2.0 * (weight(&whole.points) + weight(&whole.crowds));
+            assert!(in_part > 0.3 * of_whole && in_part < 0.7 * of_whole);
+            assert!(part.crowds.ys.is_sorted());
+        }
+        assert!(levels.kept(|_| false, |weight| weight).is_empty());
     }
 
     #[test]
