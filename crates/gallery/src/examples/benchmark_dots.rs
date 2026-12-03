@@ -19,6 +19,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::{Arc, Mutex},
+    thread,
     time::Instant,
 };
 
@@ -233,7 +234,7 @@ pub fn open_heat(cx: &mut App) -> AnyView {
                 ))
             };
             let dots = points.iter().copied().zip(densities.iter().map(color));
-            let look = Look::Colored(Arc::new(Levels::flat(dots)), mean_color);
+            let look = || Look::Colored(Arc::new(Levels::flat(dots)), mean_color);
             Ok(Data::of(&points, look))
         },
         cx,
@@ -286,7 +287,7 @@ fn roots() -> Result<Data, String> {
     let colors: Vec<[u8; 4]> = Theme::default().palette.into_iter().map(bgra).collect();
     let color = |group: &u8| colors[usize::from(*group).min(COLORED_GROUPS)];
     let dots = points.iter().copied().zip(of_point.iter().map(color));
-    let look = Look::Colored(Arc::new(Levels::flat(dots)), top_color);
+    let look = || Look::Colored(Arc::new(Levels::flat(dots)), top_color);
     let groups = Groups {
         names,
         of_point: of_point.to_vec(),
@@ -319,7 +320,16 @@ fn opened(make: fn() -> Result<Data, String>, cx: &mut App) -> AnyView {
         data: None,
         problem: None,
         _making: cx.spawn(async move |page, cx| {
-            let made = cx.background_executor().spawn(async move { make() }).await;
+            let timed = async move {
+                let started = Instant::now();
+                let made = make();
+                if let (true, Ok(data)) = (logs(), &made) {
+                    let took = started.elapsed().as_secs_f64() * 1000.0;
+                    eprintln!("made {} points in {took:.1} ms", data.points.len());
+                }
+                made
+            };
+            let made = cx.background_executor().spawn(timed).await;
             page.update(cx, |page: &mut BenchmarkDotsExample, cx| {
                 match made {
                     Ok(data) => {
@@ -393,16 +403,21 @@ impl Data {
     /// Returns dots in the theme's first color, each this opaque.
     fn plain(points: &[(f64, f64)], opacity: f32) -> Self {
         let color = bgra(Theme::default().palette[0].opacity(opacity));
-        let dots = Levels::flat(points.iter().map(|point| (*point, 1.0)));
-        let look = Look::Plain {
+        Self::of(points, || Look::Plain {
             color,
-            dots: Arc::new(dots),
+            dots: Arc::new(Levels::flat(points.iter().map(|point| (*point, 1.0)))),
             counts: Arc::default(),
-        };
-        Self::of(points, look)
+        })
     }
 
-    fn of(points: &[(f64, f64)], look: Look) -> Self {
+    /// Returns the data of `points` with the look that `look` returns. The hover grid is made on another thread meanwhile.
+    fn of(points: &[(f64, f64)], look: impl FnOnce() -> Look) -> Self {
+        let grid = || PointGrid::new(points.iter().copied(), grid_side(points.len()));
+        let (grid, look) = thread::scope(|scope| {
+            let grid = scope.spawn(grid);
+            let look = look();
+            (grid.join().expect("the grid does not panic"), look)
+        });
         let widened = |extent: (f64, f64), value: f64| (extent.0.min(value), extent.1.max(value));
         let nothing = (f64::INFINITY, f64::NEG_INFINITY);
         let extent = points.iter().fold((nothing, nothing), |(x, y), point| {
@@ -410,10 +425,7 @@ impl Data {
         });
         Self {
             points: points.into(),
-            grid: Arc::new(PointGrid::new(
-                points.iter().copied(),
-                grid_side(points.len()),
-            )),
+            grid: Arc::new(grid),
             extent,
             look,
             groups: None,

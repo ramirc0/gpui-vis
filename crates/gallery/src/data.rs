@@ -222,23 +222,42 @@ pub fn random_walk(count: usize) -> Rc<[f64]> {
 }
 
 /// Returns `count` invented points in two loose clusters.
+///
+/// Each million points has a sequence of its own and is made on its own
+/// thread. Twenty million from one sequence took 0.8 s.
+///
+/// # Panics
+///
+/// Panics if one of the threads does, which they have no cause for.
 pub fn clustered_points(count: usize) -> Rc<[(f64, f64)]> {
-    let mut sequence = Sequence(42);
-    let mut normal = move || {
-        // The Box-Muller transform.
-        let radius = (-2.0 * (1.0 - sequence.next()).ln()).sqrt();
-        radius * (std::f64::consts::TAU * sequence.next()).cos()
-    };
-    (0..count)
-        .map(|index| {
+    const PER_SEQUENCE: usize = 1_000_000;
+    let part = |from: usize| {
+        let mut sequence = Sequence(42 + (from / PER_SEQUENCE) as u64);
+        let mut normal = move || {
+            // The Box-Muller transform.
+            let radius = (-2.0 * (1.0 - sequence.next()).ln()).sqrt();
+            radius * (std::f64::consts::TAU * sequence.next()).cos()
+        };
+        let point = |index: usize| {
             let (x, y) = (normal(), normal());
-            if index % 3 == 0 {
+            if index.is_multiple_of(3) {
                 (6.0 + 1.2 * x, 3.0 + 0.8 * y)
             } else {
                 (2.5 + x, 5.5 + 0.6 * x + 0.9 * y)
             }
-        })
-        .collect()
+        };
+        let to = (from + PER_SEQUENCE).min(count);
+        (from..to).map(point).collect::<Vec<_>>()
+    };
+    let part = &part;
+    std::thread::scope(|scope| {
+        let starts = (0..count).step_by(PER_SEQUENCE);
+        let parts: Vec<_> = starts.map(|from| scope.spawn(move || part(from))).collect();
+        let parts = parts.into_iter().map(|part| part.join());
+        parts
+            .flat_map(|part| part.expect("making points does not panic"))
+            .collect()
+    })
 }
 
 /// Returns `count` points along the Rössler attractor, seen from above and scaled to span -1 to 1.

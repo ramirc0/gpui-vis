@@ -33,3 +33,6 @@ rustc-ice-*.txt
 /run-*.log
 /run-*.samples
 /redraws.log
+
+# Thread samples of the windowed gallery
+/run-*.threads
