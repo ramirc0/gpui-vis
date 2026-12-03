@@ -1083,6 +1083,46 @@ fn touched(pixels: usize, start: f64, length: f64, count: usize) -> Vec<Range<us
     }
 }
 
+/// Returns `items` in ascending order, sorted on several threads when they are many.
+///
+/// Each thread sorts a run, and neighboring runs are merged until one is
+/// left. Sorting 20,000,000 points on one thread took the whole 2.2 s that a
+/// page waited for its first picture.
+fn sorted_on_threads<T: Copy + Ord + Send + Sync>(mut items: Vec<T>) -> Vec<T> {
+    let mut run = items.len().div_ceil(threads()).max(DISCS_PER_THREAD);
+    if run >= items.len() {
+        items.sort_unstable();
+        return items;
+    }
+    thread::scope(|scope| {
+        for part in items.chunks_mut(run) {
+            scope.spawn(|| part.sort_unstable());
+        }
+    });
+    let mut merged = items.clone();
+    while run < items.len() {
+        thread::scope(|scope| {
+            for (pair, into) in items.chunks(2 * run).zip(merged.chunks_mut(2 * run)) {
+                scope.spawn(move || {
+                    let (mut first, mut second) = pair.split_at(run.min(pair.len()));
+                    for slot in into {
+                        let from_first = match (first.first(), second.first()) {
+                            (Some(one), Some(other)) => one <= other,
+                            (one, _) => one.is_some(),
+                        };
+                        let taken = if from_first { &mut first } else { &mut second };
+                        *slot = taken[0];
+                        *taken = &taken[1..];
+                    }
+                });
+            }
+        });
+        std::mem::swap(&mut items, &mut merged);
+        run *= 2;
+    }
+    items
+}
+
 /// Returns `length` zeros, written by several threads when they are many.
 ///
 /// Fresh memory costs a page fault per page at its first write, about 12 ms
@@ -1342,23 +1382,45 @@ impl<T> Dots<T> {
     /// let plain = Dots::new([(4.0, 2.0), (1.0, 5.0)].map(|point| (point, ())));
     /// assert_eq!(plain.len(), 2);
     /// ```
-    pub fn new(points: impl IntoIterator<Item = (impl Into<Point>, T)>) -> Self {
-        let mut dots: Vec<(Point, T)> = points
+    pub fn new(points: impl IntoIterator<Item = (impl Into<Point>, T)>) -> Self
+    where
+        T: Copy + Send + Sync,
+    {
+        let dots: Vec<(Point, T)> = points
             .into_iter()
             .map(|(point, carried)| (point.into(), carried))
             .filter(|(point, _)| point.is_finite())
             .collect();
-        dots.sort_by(|(first, _), (second, _)| first.y.total_cmp(&second.y));
-        let (mut xs, mut ys) = (
-            Vec::with_capacity(dots.len()),
-            Vec::with_capacity(dots.len()),
-        );
-        let mut carried = Vec::with_capacity(dots.len());
-        for (point, with) in dots {
-            xs.push(point.x);
-            ys.push(point.y);
-            carried.push(with);
-        }
+        // A whole number in the order of `f64::total_cmp`, with the point's place to break ties.
+        let key = |(place, (point, _)): (usize, &(Point, T))| {
+            let bits = point.y.to_bits() as i64;
+            (bits ^ (((bits >> 63) as u64) >> 1) as i64, place)
+        };
+        let order = sorted_on_threads(dots.iter().enumerate().map(key).collect());
+        let (mut xs, mut ys) = (vec![0.0; dots.len()], vec![0.0; dots.len()]);
+        let mut carried: Vec<T> = dots
+            .first()
+            .map_or(Vec::new(), |dot| vec![dot.1; dots.len()]);
+        // Each dot is read from where it came, which is all over memory, so threads share the work.
+        let per_thread = dots.len().div_ceil(threads()).max(DISCS_PER_THREAD);
+        let dots = &dots;
+        thread::scope(|scope| {
+            let parts = xs.chunks_mut(per_thread).zip(ys.chunks_mut(per_thread));
+            let parts = parts.zip(carried.chunks_mut(per_thread));
+            for (((xs, ys), carried), order) in parts.zip(order.chunks(per_thread)) {
+                let mut fill = move || {
+                    for (slot, (_, place)) in order.iter().enumerate() {
+                        let (point, with) = dots[*place];
+                        (xs[slot], ys[slot], carried[slot]) = (point.x, point.y, with);
+                    }
+                };
+                if per_thread >= dots.len() {
+                    fill();
+                } else {
+                    scope.spawn(fill);
+                }
+            }
+        });
         Self { xs, ys, carried }
     }
 
@@ -1588,13 +1650,12 @@ impl<T: Copy + Send + Sync> Levels<T> {
             let row = along(point.y, extent.y0, extent.height());
             (spread(row) | spread(column) << 1) as u32
         };
-        let mut by_cell: Vec<(u32, u32)> = points
+        let by_cell: Vec<(u32, u32)> = points
             .iter()
             .enumerate()
             .map(|(index, (point, _))| (cell_of(*point), index as u32))
             .collect();
-        by_cell.sort_unstable();
-        let by_cell = &by_cell;
+        let by_cell = &sorted_on_threads(by_cell);
 
         // A level drops `shift` bits of the sorted cells. Each bit halves the grid along one
         // side, the rows first, so every other level has cells twice as high as the grid's.
@@ -2160,6 +2221,39 @@ mod tests {
     fn counted(points: &[Point]) -> Levels<f32> {
         let weighted = points.iter().map(|point| (*point, 1.0));
         Levels::of_at_least(0, weighted, Crowds::Added, |weights| weights.iter().sum())
+    }
+
+    #[test]
+    fn many_items_sorted_on_threads_are_in_order() {
+        let mut state = 7u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 40) as i64 - (1 << 23)
+        };
+        // Not a multiple of any thread count, so the last run is short.
+        let items: Vec<(i64, usize)> = (0..9 * DISCS_PER_THREAD + 7)
+            .map(|place| (next() % 1000, place))
+            .collect();
+        let mut expected = items.clone();
+        expected.sort();
+        assert_eq!(sorted_on_threads(items), expected);
+        assert_eq!(sorted_on_threads(vec![3, 1, 2]), [1, 2, 3]);
+        assert_eq!(sorted_on_threads(Vec::<u8>::new()), []);
+    }
+
+    #[test]
+    fn dots_with_the_same_y_keep_their_order_and_negative_y_comes_first() {
+        let dots = Dots::new([
+            ((0.0, 2.0), 'a'),
+            ((1.0, -3.0), 'b'),
+            ((2.0, 2.0), 'c'),
+            ((3.0, -0.0), 'd'),
+            ((4.0, 0.0), 'e'),
+        ]);
+        assert_eq!(dots.carried, ['b', 'd', 'e', 'a', 'c']);
+        assert_eq!(dots.ys, [-3.0, -0.0, 0.0, 2.0, 2.0]);
     }
 
     #[test]

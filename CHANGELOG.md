@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - A drag pressed with shift no longer pans in `Frame::on_zoom` and `Frame::on_zoom_along`, so a lasso can take it on the same frame.
 - `raster::Levels` makes its levels on as many threads as the rest of the raster code uses. It used to start one per level.
+- `raster::Dots::new` and `raster::Levels` sort on several threads. `Dots::new` now needs what a point carries to be `Copy + Send + Sync`.
 
 ## [0.1.0] - 2026-12-02
 
